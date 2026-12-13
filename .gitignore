@@ -14,3 +14,4 @@ shots/
 battery/
 pc/psp.json
 __pycache__/
+*.zip

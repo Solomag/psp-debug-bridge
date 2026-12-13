@@ -116,7 +116,8 @@ static int parse_int(const char *s)
 
 static void read_config(void)
 {
-    char path[MAX_PATH_LEN + 16], buf[1024];
+    static char buf[4096];   /* the shipped ini is ~1.4 KB with comments */
+    char path[MAX_PATH_LEN + 16];
     strcpy(path, g_dir);
     strcat(path, "remotectrl.ini");
     SceUID fd = sceIoOpen(path, PSP_O_RDONLY, 0);

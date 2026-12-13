@@ -84,7 +84,8 @@ static void log_msg(const char *f, ...)
 
 static void read_config(void)
 {
-    char path[160], buf[1024];
+    static char buf[4096];   /* the shipped ini is ~1.4 KB with comments */
+    char path[160];
     snprintf(path, sizeof(path), "%sremotectrl.ini", g_dir);
     SceUID fd = sceIoOpen(path, PSP_O_RDONLY, 0);
     if (fd < 0) return;

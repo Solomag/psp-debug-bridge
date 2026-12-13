@@ -28,7 +28,7 @@ Tested on a PSP 2000/3000 running 6.61 with ARK-5 (5.3.0) and cIPL, in the XMB, 
 | — | `psp screen off/on` (backlight off with Wi-Fi kept on; the PSP has no wake-on-LAN) |
 | — | `psp plugins / settings` (switch ARK plugins and settings on or off) |
 
-Run `psp --help` for the full list.
+`psp` here means `python pc/psp.py` (or the `pc/psp` / `pc/psp.cmd` wrappers; put `pc/` on PATH to type just `psp`). Run `psp --help` for the full list.
 
 ## How it works
 
@@ -77,14 +77,16 @@ Settings in `remotectrl.ini`:
 | Key | Meaning |
 |---|---|
 | `ssid`, `wifi` | which saved Wi-Fi connection to use |
-| `port` | TCP port (5560) |
 | `games`, `game_delay`, `min_memory_kb`, `partition` | network in games |
 | `homebrew`, `homebrew_delay`, `homebrew_reserve_kb`, `exclude` | network in homebrew |
 | `battery_log` | seconds between lines of `battery.csv`; 0 turns the log off |
+| `priority`, `net_priority` | thread priorities |
+
+The PC tool always uses TCP 5560 and UDP 5561, so leave `port` at 5560.
 
 ## Build
 
-You need [PSPDEV](https://pspdev.github.io). Its SDK includes the ARK `systemctrl` headers.
+You need [PSPDEV](https://pspdev.github.io); built with release v20261203, whose SDK has the ARK `systemctrl` headers and libraries.
 
 ```
 PSPDEV=/path/to/pspdev ./build.sh          # -> dist/SEPLUGINS/RemoteControl/

@@ -1,0 +1,16 @@
+dist/
+plugin/**/*.o
+plugin/**/*.elf
+plugin/**/*.prx
+plugin/**/*.SFO
+plugin/net/RemoteCtrlLib.S
+plugin/kernel/exports.c
+plugin/net/exports.c
+tools/testprx/*.o
+tools/testprx/*.elf
+tools/testprx/*.prx
+tools/testprx/exports.c
+shots/
+battery/
+pc/psp.json
+__pycache__/

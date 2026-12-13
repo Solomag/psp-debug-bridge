@@ -1,0 +1,939 @@
+"""PSP remote control from the PC (talks to the RemoteControl plugin over Wi-Fi).
+
+Usage (python -X utf8 psp.py ...):
+  psp ping                      info from the PSP (mode, game, free memory)
+  psp find                      find the PSP on the LAN (UDP broadcast)
+  psp shot [file.png]           screenshot -> shots/latest.png (prints the path)
+  psp press X [down down ...]   short presses, one after another (default 300 ms; use --ms 100 in the XMB)
+  psp press L+R                 several buttons at once
+  psp hold R 2000               hold for N ms
+  psp stick 0 -1 500            analog stick x y (-1..1) for N ms (up = -1)
+  psp home                      HOME menu (in a game; close it with psp press o)
+  psp exit                      quit the game to the XMB (plugin answers again after ~1.5 min)
+  psp release                   release everything
+  psp get PSP_PATH [file]       copy a file from the PSP (e.g. ms0:/SEPLUGINS/RemoteControl/remotectrl.log)
+  psp put file PSP_PATH         copy a file to the PSP (re-read and compared)
+  psp log [N]                   last N lines of the plugin log (default 40)
+  psp put folder PSP_DIR        copy a whole folder (PSP_DIR is created; same-size files skipped)
+  psp mkdir PSP_DIR             create a folder (and its parents)
+  psp info                      battery, clocks, firmware/ARK, free space
+  psp battery [N]               battery log (plugin writes it every minute): last N lines,
+                                drain rate; full log -> battery/battery.csv
+  psp screen on|off             backlight on/off, Wi-Fi stays on (instead of sleep: no wake-on-LAN on PSP)
+  psp wait [S]                  wait until the plugin answers (after reboot/run), max S s (120)
+  psp reboot [xmb|cold|off]     back to the XMB (default) / full reboot / power off
+  psp run PSP_PATH              start an EBOOT.PBP (homebrew) or .ISO/.CSO; answers again after the reboot
+  psp plugins [on|off NAME]     list ARK plugins, or switch the lines whose path contains NAME
+  psp settings [on|off NAME]    the same for ARK settings (ARK_01234/SETTINGS.TXT)
+  psp ls PSP_DIR                list a folder (D/F, size, name)
+  psp rm PSP_PATH [...]         delete files or empty folders; a name may end in * (e.g. ms0:/*.H2W)
+  psp ps [m|t] [TEXT]           loaded modules (m) and threads (t); TEXT filters by name
+  psp load PSP_PATH.prx         load and start a .prx from the Memory Stick (no reboot)
+  psp load PSP_PATH.prx stop    stop and unload it (only modules loaded with psp load)
+  psp view [full] [N]           live picture in a window (half size frames; full = 480x272, slower);
+                                keys held in the window are held on the PSP; N = quit after N frames
+
+Options: --ip A.B.C.D (else PSP_IP env, else last known address, else discovery),
+         --ms N (press length, default 300).
+Buttons: x o s t (or cross circle square triangle, ✕ ○ □ △), l r start select,
+         up down left right, home, note, screen, volup voldown.
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import socket
+import struct
+import sys
+import time
+import zlib
+from pathlib import Path
+
+TCP_PORT = 5560
+UDP_PORT = 5561
+REQ_MAGIC = 0x31435250
+RESP_MAGIC = 0x31525250
+CHUNKED = 0xFFFFFFFF
+CMD_PING, CMD_SHOT, CMD_INPUT, CMD_HOME, CMD_EXIT, CMD_GETFILE, CMD_PUTFILE = 1, 2, 3, 4, 5, 6, 7
+CMD_DELETE, CMD_LIST, CMD_MKDIR, CMD_INFO, CMD_REBOOT, CMD_RUN, CMD_SCREEN = 8, 9, 10, 11, 12, 13, 14
+CMD_PS, CMD_LOAD, CMD_PAD = 15, 16, 17
+LOAD_START, LOAD_STOP = 0, 1
+LOAD_ERRORS = {
+    -2: "path empty or too long", -3: "an earlier load/stop is still running",
+    -4: "already loaded (stop it first)", -5: "not loaded by psp load (only those can be stopped)",
+    -6: "too many modules loaded with psp load (8)", -7: "module_start/stop still running after 10 s",
+    # system codes: pspkerror.h
+    0x80010002: "no such file", 0x800200D9: "not enough memory", 0x80020190: "not enough memory",
+    0x8002012C: "link error", 0x8002012D: "not a valid module", 0x8002012E: "unknown module",
+    0x8002012F: "no such file", 0x80020130: "file read error", 0x80020132: "wrong memory partition",
+    0x80020133: "already started", 0x80020134: "not started", 0x80020135: "already stopped",
+    0x80020136: "module cannot be stopped (module_stop refused or missing)", 0x80020137: "not stopped",
+    0x80020138: "module cannot be unloaded", 0x80020139: "module can only be loaded once",
+    0x8002013C: "a library the module needs is missing", 0x8002013E: "its library is in use",
+    0x8002013F: "already stopping", 0x80020148: "unsupported PRX type",
+}
+REBOOT_MODES = {"xmb": 0, "cold": 1, "off": 2}
+RUN_EBOOT, RUN_ISO = 0, 1
+PLUGINS_TXT = "ms0:/SEPLUGINS/PLUGINS.TXT"
+SETTINGS_TXT = "ms0:/PSP/SAVEDATA/ARK_01234/SETTINGS.TXT"  # ARK keeps it in its savedata
+PLUGIN_LOG = "ms0:/SEPLUGINS/RemoteControl/remotectrl.log"
+BATTERY_CSV = "ms0:/SEPLUGINS/RemoteControl/battery.csv"
+
+HERE = Path(__file__).resolve().parent
+STATE_FILE = HERE / "psp.json"
+SHOTS = HERE.parent / "shots"
+
+BUTTONS = {
+    "select": 0x000001, "start": 0x000008,
+    "up": 0x000010, "right": 0x000020, "down": 0x000040, "left": 0x000080,
+    "l": 0x000100, "r": 0x000200,
+    "t": 0x001000, "o": 0x002000, "x": 0x004000, "s": 0x008000,
+    "home": 0x010000, "note": 0x800000, "screen": 0x400000,
+    "volup": 0x100000, "voldown": 0x200000,
+}
+ALIASES = {
+    "triangle": "t", "△": "t", "tri": "t",
+    "circle": "o", "○": "o", "◯": "o",
+    "cross": "x", "✕": "x", "×": "x", "✖": "x",
+    "square": "s", "□": "s", "sq": "s",
+    "ltrigger": "l", "rtrigger": "r", "sel": "select",
+    "u": "up", "d": "down",
+}
+
+
+class PspError(Exception):
+    pass
+
+
+def parse_buttons(spec: str) -> int:
+    mask = 0
+    for part in spec.replace(",", "+").split("+"):
+        p = part.strip().lower()
+        if not p:
+            continue
+        p = ALIASES.get(p, p)
+        if p not in BUTTONS:
+            raise PspError(f"unknown button: {part!r} (known: {', '.join(BUTTONS)})")
+        mask |= BUTTONS[p]
+    return mask
+
+
+# ---------------------------------------------------------------- address
+
+def load_state() -> dict:
+    try:
+        return json.loads(STATE_FILE.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+
+
+def save_ip(ip: str) -> None:
+    st = load_state()
+    if st.get("ip") != ip:
+        st["ip"] = ip
+        STATE_FILE.write_text(json.dumps(st), encoding="utf-8")
+
+
+def broadcast_addrs() -> list[str]:
+    """255.255.255.255 plus x.y.z.255 for each local IPv4 (Windows sends the
+    global broadcast out of one interface only)."""
+    out = ["255.255.255.255"]
+    try:
+        for ip in socket.gethostbyname_ex(socket.gethostname())[2]:
+            if not ip.startswith("127."):
+                out.append(ip.rsplit(".", 1)[0] + ".255")
+    except OSError:
+        pass
+    return out
+
+
+def discover(timeout: float = 3.0) -> list[tuple[str, str]]:
+    s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    s.setsockopt(socket.SOL_SOCKET, socket.SO_BROADCAST, 1)
+    s.settimeout(0.5)
+    found: dict[str, str] = {}
+    end = time.monotonic() + timeout
+    try:
+        while time.monotonic() < end and not found:
+            for dst in broadcast_addrs():
+                try:
+                    s.sendto(b"RCFIND", (dst, UDP_PORT))
+                except OSError:
+                    pass
+            t_end = time.monotonic() + 0.7
+            while time.monotonic() < t_end:
+                try:
+                    data, (ip, _) = s.recvfrom(512)
+                except socket.timeout:
+                    break
+                except OSError:
+                    break
+                found[ip] = data.decode("utf-8", "replace")
+    finally:
+        s.close()
+    return list(found.items())
+
+
+# ---------------------------------------------------------------- connection
+
+class Psp:
+    def __init__(self, ip: str | None):
+        self.explicit = ip or os.environ.get("PSP_IP")
+        self.ip = self.explicit or load_state().get("ip")
+        self.sock: socket.socket | None = None
+
+    def connect(self) -> None:
+        last: Exception | None = None
+        if not self.ip:
+            hits = discover()
+            if not hits:
+                raise PspError("PSP not found on the LAN (UDP broadcast); pass --ip or set PSP_IP")
+            self.ip = hits[0][0]
+        for attempt in range(4):
+            try:
+                s = socket.create_connection((self.ip, TCP_PORT), timeout=6)
+                s.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+                s.settimeout(40)
+                self.sock = s
+                save_ip(self.ip)
+                return
+            except OSError as e:
+                last = e
+                if attempt == 1 and not self.explicit:
+                    hits = discover()
+                    if hits:
+                        self.ip = hits[0][0]
+                time.sleep(1)
+        raise PspError(f"no connection to PSP {self.ip}:{TCP_PORT}: {last}. "
+                       "Is the PSP on, Wi-Fi switch on, auto-sleep off, plugin loaded?")
+
+    def close(self) -> None:
+        if self.sock:
+            self.sock.close()
+            self.sock = None
+
+    def _recv(self, n: int) -> bytes:
+        assert self.sock
+        buf = bytearray()
+        while len(buf) < n:
+            part = self.sock.recv(n - len(buf))
+            if not part:
+                raise PspError("connection closed by PSP")
+            buf += part
+        return bytes(buf)
+
+    def request(self, cmd: int, a: int = 0, b: int = 0, c: int = 0, extra: bytes = b"") -> tuple[int, bytes]:
+        if not self.sock:
+            self.connect()
+        assert self.sock
+        self.sock.sendall(struct.pack("<5I", REQ_MAGIC, cmd, a, b, c) + extra)
+        magic, status, length = struct.unpack("<IiI", self._recv(12))
+        if magic != RESP_MAGIC:
+            raise PspError(f"bad reply magic {magic:#x}")
+        if length == CHUNKED:
+            out = bytearray()
+            while True:
+                (n,) = struct.unpack("<I", self._recv(4))
+                if n == 0:
+                    break
+                out += self._recv(n)
+            return status, bytes(out)
+        return status, self._recv(length) if length else b""
+
+    def retrying(self, cmd: int, *args: int) -> tuple[int, bytes]:
+        """For commands that are safe to repeat (ping, shot)."""
+        for attempt in range(3):
+            try:
+                return self.request(cmd, *args)
+            except (OSError, PspError):
+                self.close()
+                if attempt == 2:
+                    raise
+                time.sleep(1)
+        raise AssertionError
+
+    # ------------------------------------------------------------ commands
+
+    def ping(self) -> str:
+        st, data = self.retrying(CMD_PING)
+        return data.decode("utf-8", "replace")
+
+    def frame(self, half: bool = False, retry: bool = True) -> tuple[bytes, int, int]:
+        """(rgb, w, h) of the PSP screen; half = 240 x 136"""
+        st, data = (self.retrying if retry else self.request)(CMD_SHOT, 1 if half else 0)
+        if st < 0:
+            raise PspError(f"screenshot failed on PSP: {st}")
+        w, h, fmt, src = struct.unpack("<4H", data[:8])
+        raw = zlib.decompress(data[8:])
+        if len(raw) < w * h * 2:
+            raise PspError(f"short frame: {len(raw)} bytes")
+        return to_rgb(raw, w, h, fmt), w, h
+
+    def ps(self) -> tuple[list[list[str]], list[list[str]]]:
+        """(modules, threads): fields as in rc_protocol.h, numbers still hex text"""
+        st, data = self.retrying(CMD_PS)
+        if st < 0:
+            raise PspError(f"ps failed: {st}")
+        mods, threads = [], []
+        for line in data.decode("utf-8", "replace").splitlines():
+            f = line.split("|")
+            if f[0] == "E" and len(f) == 3:
+                print(f"warning: listing {'modules' if f[1] == '0' else 'threads'} failed on the PSP: 0x{f[2]}",
+                      file=sys.stderr)
+            elif len(f) == 8:
+                (mods if f[0] == "M" else threads).append(f[1:])
+        return mods, threads
+
+    def load(self, path: str, stop: bool) -> int:
+        enc = path.encode()
+        st, _ = self.request(CMD_LOAD, len(enc), LOAD_STOP if stop else LOAD_START, extra=enc)
+        if st < 0:
+            code = st if st > -100 else st & 0xFFFFFFFF
+            why = LOAD_ERRORS.get(code, "")
+            raise PspError(f"{'stop' if stop else 'load'} {path}: {code if st > -100 else hex(code)}"
+                           + (f" ({why})" if why else ""))
+        return st
+
+    def shot(self, path: Path) -> Path:
+        rgb, w, h = self.frame()
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(png(rgb, w, h))
+        return path
+
+    def get_file(self, path: str) -> bytes:
+        enc = path.encode()
+        for attempt in range(3):
+            try:
+                st, data = self.request(CMD_GETFILE, len(enc), extra=enc)
+                break
+            except (OSError, PspError):
+                self.close()
+                if attempt == 2:
+                    raise
+                time.sleep(1)
+        if st < 0:
+            raise PspError(f"cannot read {path}: {st & 0xFFFFFFFF:#x}")
+        if len(data) != st:
+            raise PspError(f"short read: {len(data)} of {st}")
+        return data
+
+    def put_file(self, data: bytes, path: str, verify: bool = True) -> None:
+        enc = path.encode()
+        st, _ = self.request(CMD_PUTFILE, len(enc), len(data), extra=enc + data)
+        if st != len(data):
+            raise PspError(f"write failed {path}: {st & 0xFFFFFFFF:#x}")
+        if verify and self.get_file(path) != data:
+            raise PspError("verify failed: file on the PSP differs")
+
+    def list_dir(self, path: str) -> list[tuple[bool, int, str]]:
+        """[(is_dir, size, name)]"""
+        enc = path.encode()
+        st, data = self.request(CMD_LIST, len(enc), extra=enc)
+        if st < 0:
+            raise PspError(f"cannot list {path}: {st & 0xFFFFFFFF:#x}")
+        out = []
+        for line in data.decode("utf-8", "replace").splitlines():
+            kind, size, name = line.split(" ", 2)
+            out.append((kind == "D", int(size), name))
+        return out
+
+    def mkdir(self, path: str) -> None:
+        """Create path and its missing parents ("ms0:/A/B")."""
+        dev, sep, rest = path.rstrip("/").partition(":/")
+        if not sep or "/" in dev:
+            raise PspError(f"path must start with a device, e.g. ms0:/ ({path!r})")
+        cur = dev + ":"
+        for part in [x for x in rest.split("/") if x]:
+            cur += "/" + part
+            enc = cur.encode()
+            st, _ = self.request(CMD_MKDIR, len(enc), extra=enc)
+            if st < 0:
+                raise PspError(f"cannot create {cur}: {st & 0xFFFFFFFF:#x}")
+
+    def put_tree(self, local: Path, remote: str) -> tuple[int, int]:
+        """Upload a folder; files of the same size are skipped. -> (sent, skipped)"""
+        sent = skipped = 0
+        remote = remote.rstrip("/")
+        self.mkdir(remote)
+        for d, dirs, files in os.walk(local):
+            dirs.sort()
+            rel = Path(d).relative_to(local).as_posix()
+            rdir = remote if rel == "." else f"{remote}/{rel}"
+            if rel != ".":
+                self.mkdir(rdir)
+            have = {n.lower(): s for is_dir, s, n in self.list_dir(rdir + "/") if not is_dir}
+            for name in sorted(files):
+                data = (Path(d) / name).read_bytes()
+                if have.get(name.lower()) == len(data):
+                    skipped += 1
+                    continue
+                self.put_file(data, f"{rdir}/{name}", verify=False)
+                sent += 1
+                print(f"  {rdir}/{name} ({len(data)} bytes)")
+            # check sizes of everything in this folder in one listing
+            have = {n.lower(): s for is_dir, s, n in self.list_dir(rdir + "/") if not is_dir}
+            for name in files:
+                size = (Path(d) / name).stat().st_size
+                if have.get(name.lower()) != size:
+                    raise PspError(f"size check failed: {rdir}/{name}")
+        return sent, skipped
+
+    def info(self) -> dict[str, str]:
+        st, data = self.retrying(CMD_INFO)
+        if st < 0:
+            raise PspError(f"info failed: {st}")
+        out = {}
+        for line in data.decode("utf-8", "replace").splitlines():
+            k, _, v = line.partition("=")
+            out[k] = v
+        return out
+
+    def reboot(self, mode: str) -> None:
+        st, _ = self.request(CMD_REBOOT, REBOOT_MODES[mode])
+        if st < 0:
+            raise PspError(f"reboot failed: {st & 0xFFFFFFFF:#x}")
+
+    def run(self, path: str) -> None:
+        low = path.lower()
+        if low.endswith((".iso", ".cso")):
+            kind = RUN_ISO
+        elif low.endswith("eboot.pbp") and "/psp/game" in low:
+            kind = RUN_EBOOT
+        else:
+            raise PspError("run: only .iso/.cso or a homebrew EBOOT.PBP under PSP/GAME"
+                           " (PS1 and PSN EBOOTs are not supported)")
+        enc = path.encode()
+        st, _ = self.request(CMD_RUN, len(enc), kind, extra=enc)
+        if st < 0:
+            raise PspError(f"cannot start {path}: {st & 0xFFFFFFFF:#x}"
+                           + (" (no such file)" if st & 0xFFFFFFFF == 0x80010002 else ""))
+
+    def delete(self, path: str) -> None:
+        enc = path.encode()
+        st, _ = self.request(CMD_DELETE, len(enc), extra=enc)
+        if st < 0:
+            raise PspError(f"cannot delete {path}: {st & 0xFFFFFFFF:#x}")
+
+    def input(self, mask: int, ms: int, analog: int = 0) -> None:
+        # Not retried once sent: a repeat would press twice.
+        try:
+            st, _ = self.request(CMD_INPUT, mask, ms, analog)
+        except (OSError, PspError):
+            self.close()
+            raise
+        if st < 0:
+            raise PspError(f"input failed: {st}")
+
+
+def ark_lines(text: str) -> list[tuple[int, list[str]]]:
+    """(line index, [runlevel, path_or_key, value]) of the active lines of PLUGINS/SETTINGS.TXT."""
+    out = []
+    for i, line in enumerate(text.splitlines()):
+        s = line.strip()
+        if not s or s.startswith("#"):
+            continue
+        parts = [p.strip() for p in s.split(",")]
+        if len(parts) >= 3:
+            out.append((i, parts))
+    return out
+
+
+def ark_toggle(text: str, name: str, value: str) -> tuple[str, list[str]]:
+    """Set the last field of every line whose 2nd field contains name. -> (new text, changed lines)"""
+    nl = "\r\n" if "\r\n" in text else "\n"
+    lines = text.splitlines()
+    changed = []
+    for i, parts in ark_lines(text):
+        if name.lower() in parts[1].lower():
+            parts[-1] = value
+            lines[i] = ", ".join(parts)
+            changed.append(lines[i])
+    return nl.join(lines) + (nl if text.endswith(("\n", "\r")) else ""), changed
+
+
+def ark_cmd(p: "Psp", path: str, args: list[str]) -> None:
+    # surrogateescape: bytes that are not UTF-8 (old cp1251 comments) go back unchanged
+    text = p.get_file(path).decode("utf-8", "surrogateescape")
+    if not args:
+        for _i, parts in ark_lines(text):
+            print(f"{parts[-1]:>4}  {parts[0]:<9} {', '.join(parts[1:-1])}")
+        return
+    force = "force" in args
+    args = [a for a in args if a != "force"]
+    if len(args) != 2 or args[0] not in ("on", "off"):
+        raise PspError("usage: on|off NAME [force]")
+    new, changed = ark_toggle(text, args[1], args[0])
+    if not changed:
+        raise PspError(f"no line contains {args[1]!r}")
+    if args[0] == "off" and not force and any("remotectrl" in line.lower() for line in changed):
+        raise PspError("that switches off RemoteControl itself: no remote access after a reboot "
+                       "(add the word force if you mean it)")
+    if new != text:
+        p.put_file(new.encode("utf-8", "surrogateescape"), path)
+    for line in changed:
+        print(line)
+    print("takes effect after `psp reboot`")
+
+
+_RGB_LUT: dict[int, list[bytes]] = {}
+
+
+def _rgb_lut(fmt: int) -> list[bytes]:
+    """16-bit pixel -> 3 RGB bytes, for every pixel value (built once per format)"""
+    if fmt not in _RGB_LUT:
+        out = []
+        for p in range(65536):
+            if fmt == 0:  # 565, red in the low bits
+                r, g, b = (p & 0x1F) * 255 // 31, ((p >> 5) & 0x3F) * 255 // 63, ((p >> 11) & 0x1F) * 255 // 31
+            elif fmt == 1:  # 5551
+                r, g, b = (p & 0x1F) * 255 // 31, ((p >> 5) & 0x1F) * 255 // 31, ((p >> 10) & 0x1F) * 255 // 31
+            else:  # 4444
+                r, g, b = (p & 0xF) * 17, ((p >> 4) & 0xF) * 17, ((p >> 8) & 0xF) * 17
+            out.append(bytes((r, g, b)))
+        _RGB_LUT[fmt] = out
+    return _RGB_LUT[fmt]
+
+
+def to_rgb(raw: bytes, w: int, h: int, fmt: int) -> bytes:
+    px = struct.unpack(f"<{w * h}H", raw[: w * h * 2])
+    return b"".join(map(_rgb_lut(fmt).__getitem__, px))
+
+
+def png(rgb: bytes, w: int, h: int) -> bytes:
+    def chunk(tag: bytes, data: bytes) -> bytes:
+        return struct.pack(">I", len(data)) + tag + data + struct.pack(">I", zlib.crc32(tag + data) & 0xFFFFFFFF)
+
+    stride = w * 3
+    rows = b"".join(b"\x00" + rgb[y * stride:(y + 1) * stride] for y in range(h))
+    return (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", w, h, 8, 2, 0, 0, 0))
+            + chunk(b"IDAT", zlib.compress(rows, 6)) + chunk(b"IEND", b""))
+
+
+THREAD_STATUS = {1: "run", 2: "ready", 4: "wait", 8: "susp", 16: "dormant", 32: "dead"}
+WAIT_TYPES = {0: "", 1: "sleep", 2: "delay", 3: "sema", 4: "evflag", 5: "mbox", 6: "vpl", 7: "fpl",
+              8: "msgpipe", 9: "thread-end", 10: "event", 11: "callback", 12: "mutex", 13: "lwmutex"}
+
+
+def ps_text(mods: list[list[str]], threads: list[list[str]], which: str, flt: str) -> list[str]:
+    out = []
+    flt = flt.lower()
+    if which in ("", "m"):
+        rows = [m for m in mods if flt in m[1].lower()]
+        out.append(f"modules: {len(rows)}" + (f" of {len(mods)}" if flt else ""))
+        out.append("     uid  text_addr  text_size   data    bss  attr  name")
+        for uid, name, ta, ts, ds, bs, attr in rows:
+            kind = "k" if int(ta, 16) & 0x80000000 else "u"
+            out.append(f"{int(uid, 16):08X}   {int(ta, 16):08X} {int(ts, 16):10d} {int(ds, 16):6d} {int(bs, 16):6d}"
+                       f"  {int(attr, 16):04X}  {name} [{kind}]")
+    if which in ("", "t"):
+        rows = [t for t in threads if flt in t[1].lower()]
+        if out:
+            out.append("")
+        out.append(f"threads: {len(rows)}" + (f" of {len(threads)}" if flt else ""))
+        out.append("     uid  pri  status   wait         stack  mode  name")
+        for uid, name, pri, status, attr, stack, wait in rows:
+            stv = int(status, 16)
+            sts = "+".join(v for k, v in THREAD_STATUS.items() if stv & k) or str(stv)
+            wt = WAIT_TYPES.get(int(wait, 16), wait) if stv & 4 else ""
+            mode = "user" if int(attr, 16) & 0x80000000 else "kern"
+            out.append(f"{int(uid, 16):08X} {int(pri, 16):4d}  {sts:<8} {wt:<11} {int(stack, 16):6d}  {mode}  {name}")
+    return out
+
+
+# PC key (Tk keysym, lower case) -> PSP button, PPSSPP's default layout
+VIEW_KEYS = {
+    "up": "up", "down": "down", "left": "left", "right": "right",
+    "z": "x", "x": "o", "a": "s", "s": "t", "q": "l", "w": "r",
+    "space": "start", "return": "start", "v": "select",
+}
+VIEW_STICK = {"i": (0, -1), "k": (0, 1), "j": (-1, 0), "l": (1, 0)}
+VIEW_HELP = "arrows, Z=✕ X=○ A=□ S=△ Q=L W=R Space=START V=SELECT IJKL=stick H=HOME Esc=quit"
+
+
+def ppm(rgb: bytes, w: int, h: int) -> bytes:
+    return b"P6 %d %d 255\n" % (w, h) + rgb
+
+
+def view(p: "Psp", half: bool, frames: int = 0) -> None:
+    """Live picture in a Tk window; keys held in the window are held on the PSP.
+    One worker thread does all network traffic: button changes first, then a frame."""
+    import queue
+    import threading
+    import tkinter as tk
+
+    root = tk.Tk()
+    root.title("PSP — connecting")
+    label = tk.Label(root, bg="black")
+    label.pack()
+    tk.Label(root, text=VIEW_HELP, anchor="w").pack(fill="x")
+    lock = threading.Lock()
+    down: set[str] = set()
+    home = [0]
+    frames_q: "queue.Queue[tuple[bytes, int, int]]" = queue.Queue(maxsize=1)
+    title = ["PSP — connecting"]
+    stop = threading.Event()
+    shown = [0]
+
+    def wanted() -> tuple[int, int]:
+        with lock:
+            keys = set(down)
+        mask = 0
+        for k in keys:
+            if k in VIEW_KEYS:
+                mask |= BUTTONS[VIEW_KEYS[k]]
+        analog = 0
+        if any(k in VIEW_STICK for k in keys):
+            sx = max(-1, min(1, sum(VIEW_STICK[k][0] for k in keys if k in VIEW_STICK)))
+            sy = max(-1, min(1, sum(VIEW_STICK[k][1] for k in keys if k in VIEW_STICK)))
+            analog = stick_value(str(sx)) | (stick_value(str(sy)) << 8) | (1 << 16)
+        return mask, analog
+
+    def worker() -> None:
+        sent = (0, 0)
+        last = 0.0
+        frame_s = 0.5
+        n, t0 = 0, time.monotonic()
+        while not stop.is_set():
+            try:
+                with lock:
+                    h, home[0] = home[0], 0
+                if h:
+                    p.request(CMD_HOME)
+                cur = wanted()
+                now = time.monotonic()
+                held = cur != (0, 0)
+                if cur != sent or (held and now - last > 0.5):
+                    # The PSP lets go by itself after the deadline (lost connection, closed window).
+                    # It is refreshed only between frames: keep it well past a slow frame, or a
+                    # held button would be released and pressed again.
+                    hold_ms = min(5000, max(1500, int(frame_s * 4000))) if held else 0
+                    p.request(CMD_PAD, cur[0], hold_ms, cur[1])
+                    sent, last = cur, now
+                t = time.monotonic()
+                fr = p.frame(half, retry=False)
+                frame_s = max(time.monotonic() - t, frame_s * 0.8)   # follows slow frames at once
+                try:
+                    frames_q.get_nowait()   # drop a frame the window did not show yet
+                except queue.Empty:
+                    pass
+                frames_q.put_nowait(fr)
+                n += 1
+                if not title[0].endswith("fps"):
+                    title[0] = "PSP — live"
+                if time.monotonic() - t0 >= 2:
+                    title[0] = f"PSP — {n / (time.monotonic() - t0):.1f} fps"
+                    n, t0 = 0, time.monotonic()
+            except (OSError, PspError, zlib.error, struct.error) as e:
+                p.close()
+                sent = (0, 0)
+                title[0] = f"PSP — reconnecting ({e})"
+                stop.wait(1)
+        try:
+            p.request(CMD_PAD, 0, 0, 0)
+        except (OSError, PspError):
+            pass
+
+    img_ref: list = [None]
+
+    def poll() -> None:
+        if stop.is_set():
+            return
+        if root.title() != title[0]:
+            root.title(title[0])
+        try:
+            rgb, w, h = frames_q.get_nowait()
+        except queue.Empty:
+            pass
+        else:
+            img = tk.PhotoImage(data=ppm(rgb, w, h), format="PPM")
+            if w < 480:
+                img = img.zoom(480 // w)
+            label.configure(image=img)
+            img_ref[0] = img
+            shown[0] += 1
+            if frames and shown[0] >= frames:
+                close()
+                return
+        root.after(15, poll)
+
+    def key(ev: "tk.Event", is_down: bool) -> None:
+        k = ev.keysym.lower()
+        if k == "escape":
+            close()
+            return
+        with lock:
+            if k == "h" and is_down and k not in down:
+                home[0] = 1
+            if is_down:
+                down.add(k)
+            else:
+                down.discard(k)
+
+    def release_all(_ev: object = None) -> None:
+        with lock:
+            down.clear()
+
+    def close() -> None:
+        if stop.is_set():   # Esc and the close button together: destroy once
+            return
+        stop.set()
+        root.after(0, root.destroy)
+
+    root.bind("<KeyPress>", lambda e: key(e, True))
+    root.bind("<KeyRelease>", lambda e: key(e, False))
+    root.bind("<FocusOut>", release_all)
+    root.protocol("WM_DELETE_WINDOW", close)
+    th = threading.Thread(target=worker, daemon=True)
+    th.start()
+    root.after(15, poll)
+    root.mainloop()
+    stop.set()
+    th.join(timeout=5)
+    print(f"view closed, {shown[0]} frames shown")
+
+
+def stick_value(v: str) -> int:
+    f = float(v)
+    if -1.0 <= f <= 1.0 and ("." in v or f in (-1.0, 0.0, 1.0)):
+        return max(0, min(255, round(128 + f * 127.5)))
+    return max(0, min(255, int(f)))
+
+
+# ---------------------------------------------------------------- CLI
+
+def battery_report(text: str, last: int) -> list[str]:
+    """Last lines of the battery log and the drain rate over the latest run on battery."""
+    import datetime as dt
+    rows = []
+    for line in text.splitlines()[1:]:
+        f = line.split(",")
+        if len(f) < 8:
+            continue
+        try:
+            t = dt.datetime.strptime(f[0], "%Y-%m-%d %H:%M:%S")
+            rows.append((t, int(f[1]), int(f[2]), int(f[3]), int(f[4]), int(f[5]), int(f[6]), f[7]))
+        except ValueError:
+            continue
+    if not rows:
+        return ["battery log is empty"]
+    out = ["time                 %    left   mV    C  chg ac  mode"]
+    for r in rows[-last:]:
+        out.append(f"{r[0]:%Y-%m-%d %H:%M}  {r[1]:3d}  {r[2]:5d}  {r[3]:4d}  {r[4]:3d}  {r[5]:2d}  {r[6]:2d}  {r[7]}")
+    # latest stretch on battery: back to the last line with AC, the start, or a
+    # gap of more than 5 min (sleep / off would make the rate look far too low)
+    i = len(rows) - 1
+    while (i > 0 and rows[i - 1][6] == 0 and rows[i][6] == 0
+           and (rows[i][0] - rows[i - 1][0]).total_seconds() <= 300):
+        i -= 1
+    a, b = rows[i], rows[-1]
+    hours = (b[0] - a[0]).total_seconds() / 3600
+    if b[6] == 0 and hours >= 0.25 and a[1] > b[1]:
+        rate = (a[1] - b[1]) / hours
+        out.append(f"on battery since {a[0]:%H:%M}: {a[1]}% -> {b[1]}% in {hours:.1f} h, "
+                   f"{rate:.1f} %/h, {a[3]} -> {b[3]} mV"
+                   + (f"; at this rate ~{b[1] / rate:.1f} h left" if rate > 0 else ""))
+    return out
+
+
+def press_or_home(p: "Psp", mask: int, ms: int) -> None:
+    """HOME always goes through the system call that opens the HOME menu
+    (a raw held HOME bit would reach the menu itself); other buttons are pressed."""
+    if mask & BUTTONS["home"]:
+        st, _ = p.request(CMD_HOME)
+        if st < 0:
+            raise PspError(f"home not available ({st})")
+        mask &= ~BUTTONS["home"]
+    if mask:
+        p.input(mask, ms)
+
+
+def main(argv: list[str]) -> int:
+    ap = argparse.ArgumentParser(prog="psp", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--ip")
+    ap.add_argument("--ms", type=int, default=300, help="press length, ms (games miss shorter ones)")
+    ap.add_argument("cmd")
+    ap.add_argument("args", nargs="*")
+    o = ap.parse_args(argv)
+
+    if o.cmd == "find":
+        hits = discover()
+        if not hits:
+            print("PSP not found (no reply to broadcast)")
+            return 1
+        for ip, info in hits:
+            print(ip, info)
+        save_ip(hits[0][0])
+        return 0
+
+    p = Psp(o.ip)
+    try:
+        if o.cmd == "ping":
+            print(p.ping())
+        elif o.cmd == "shot":
+            path = Path(o.args[0]) if o.args else SHOTS / "latest.png"
+            t = time.monotonic()
+            p.shot(path)
+            print(f"{path} ({time.monotonic() - t:.1f} s)")
+        elif o.cmd == "press":
+            if not o.args:
+                raise PspError("press what? e.g. psp press x")
+            for spec in o.args:
+                press_or_home(p, parse_buttons(spec), o.ms)
+            print("ok")
+        elif o.cmd == "hold":
+            if len(o.args) != 2:
+                raise PspError("usage: psp hold BUTTON MS")
+            press_or_home(p, parse_buttons(o.args[0]), int(o.args[1]))
+            print("ok")
+        elif o.cmd == "stick":
+            if len(o.args) != 3:
+                raise PspError("usage: psp stick X Y MS   (X, Y from -1 to 1)")
+            x, y = stick_value(o.args[0]), stick_value(o.args[1])
+            p.input(0, int(o.args[2]), x | (y << 8) | (1 << 16))
+            print("ok")
+        elif o.cmd == "release":
+            p.input(0, 0)
+            print("ok")
+        elif o.cmd == "get":
+            if not o.args:
+                raise PspError("usage: psp get PSP_PATH [file]")
+            data = p.get_file(o.args[0])
+            out = Path(o.args[1]) if len(o.args) > 1 else Path(o.args[0].rsplit("/", 1)[-1])
+            out.write_bytes(data)
+            print(f"{out} ({len(data)} bytes)")
+        elif o.cmd == "put":
+            if len(o.args) != 2:
+                raise PspError("usage: psp put file|folder PSP_PATH")
+            src = Path(o.args[0])
+            if src.is_dir():
+                t = time.monotonic()
+                sent, skipped = p.put_tree(src, o.args[1])
+                print(f"sent {sent}, skipped {skipped} (same size), sizes checked ({time.monotonic() - t:.0f} s)")
+            else:
+                data = src.read_bytes()
+                p.put_file(data, o.args[1])
+                print(f"verify: OK {len(data)}")
+        elif o.cmd == "screen":
+            if len(o.args) != 1 or o.args[0] not in ("on", "off"):
+                raise PspError("usage: psp screen on|off")
+            st, _ = p.request(CMD_SCREEN, 1 if o.args[0] == "on" else 0)
+            if st < 0:
+                raise PspError("screen control not available on this firmware")
+            print("ok")
+        elif o.cmd == "wait":
+            limit = float(o.args[0]) if o.args else 120
+            t = time.monotonic()
+            while True:
+                try:
+                    socket.create_connection((p.ip, TCP_PORT), timeout=1).close()
+                    break
+                except OSError:
+                    if time.monotonic() - t > limit:
+                        raise PspError(f"no answer in {limit:.0f} s")
+                    time.sleep(1)
+            print(f"{time.monotonic() - t:.0f} s: {p.ping()}")
+        elif o.cmd == "mkdir":
+            if len(o.args) != 1:
+                raise PspError("usage: psp mkdir PSP_DIR")
+            p.mkdir(o.args[0])
+            print("ok")
+        elif o.cmd == "info":
+            for k, v in p.info().items():
+                print(f"{k}={v}")
+        elif o.cmd == "battery":
+            last = int(o.args[0]) if o.args else 15
+            if not any(name == "battery.csv" for _, _, name in p.list_dir(BATTERY_CSV.rsplit("/", 1)[0])):
+                raise PspError("no battery log on the PSP yet (battery_log=0 in remotectrl.ini, "
+                               "or the plugin has not run a minute since the update)")
+            data = p.get_file(BATTERY_CSV)
+            local = Path(__file__).resolve().parent.parent / "battery" / "battery.csv"
+            local.parent.mkdir(exist_ok=True)
+            local.write_bytes(data)
+            print("\n".join(battery_report(data.decode("ascii", "replace"), last)))
+            print(f"full log: {local}")
+        elif o.cmd == "reboot":
+            mode = o.args[0] if o.args else "xmb"
+            if mode not in REBOOT_MODES:
+                raise PspError("usage: psp reboot [xmb|cold|off]")
+            p.reboot(mode)
+            print({"xmb": "ok, back in the XMB; the plugin answers again in ~1 min",
+                   "cold": "ok, rebooting; the plugin answers again in ~1 min",
+                   "off": "ok, powering off"}[mode])
+        elif o.cmd == "run":
+            if len(o.args) != 1:
+                raise PspError("usage: psp run PSP_PATH (EBOOT.PBP, .iso or .cso)")
+            p.run(o.args[0])
+            print("ok, starting")
+        elif o.cmd == "plugins":
+            ark_cmd(p, PLUGINS_TXT, o.args)
+        elif o.cmd == "settings":
+            ark_cmd(p, SETTINGS_TXT, o.args)
+        elif o.cmd == "log":
+            n = int(o.args[0]) if o.args else 40
+            text = p.get_file(PLUGIN_LOG).decode("utf-8", "replace")
+            print("\n".join(text.splitlines()[-n:]))
+        elif o.cmd == "ls":
+            if len(o.args) != 1:
+                raise PspError("usage: psp ls PSP_DIR")
+            for is_dir, size, name in sorted(p.list_dir(o.args[0]), key=lambda e: (not e[0], e[2].lower())):
+                print(f"{'D' if is_dir else 'F'} {size:>11} {name}")
+        elif o.cmd == "rm":
+            if not o.args:
+                raise PspError("usage: psp rm PSP_PATH [...]")
+            for spec in o.args:
+                folder, _, pattern = spec.rpartition("/")
+                folder = folder or "ms0:"
+                if "*" in pattern or "?" in pattern:
+                    import fnmatch
+                    names = [n for d, _s, n in p.list_dir(folder + "/")
+                             if not d and fnmatch.fnmatch(n.lower(), pattern.lower())]
+                    if not names:
+                        print(f"{spec}: nothing matches")
+                    targets = [f"{folder}/{n}" for n in names]
+                else:
+                    targets = [spec]
+                for t in targets:
+                    p.delete(t)
+                    print(f"deleted {t}")
+        elif o.cmd == "ps":
+            which = o.args[0] if o.args and o.args[0] in ("m", "t") else ""
+            flt = " ".join(o.args[1:] if which else o.args)
+            print("\n".join(ps_text(*p.ps(), which, flt)))
+        elif o.cmd == "load":
+            if not o.args or len(o.args) > 2 or (len(o.args) == 2 and o.args[1] != "stop"):
+                raise PspError("usage: psp load PSP_PATH.prx [stop]")
+            if not o.args[0].lower().endswith(".prx"):
+                raise PspError("load: only .prx files")
+            stop = len(o.args) == 2
+            uid = p.load(o.args[0], stop)
+            print("stopped and unloaded" if stop else f"loaded and started, module id {uid:08X}")
+        elif o.cmd == "view":
+            half = "full" not in o.args
+            rest = [a for a in o.args if a != "full"]
+            if len(rest) > 1 or (rest and not rest[0].isdigit()):
+                raise PspError("usage: psp view [full] [N]")
+            view(p, half, int(rest[0]) if rest else 0)
+        elif o.cmd == "home":
+            st, _ = p.request(CMD_HOME)
+            print("ok" if st >= 0 else f"home not available ({st})")
+        elif o.cmd == "exit":
+            # the game (and our server in it) usually goes away before replying
+            try:
+                st, _ = p.request(CMD_EXIT)
+            except (OSError, PspError):
+                st = 0
+            print("ok, back in the XMB in ~1.5 min" if st >= 0 else f"exit failed ({st}); in the XMB already?")
+        else:
+            ap.print_help()
+            return 2
+    except PspError as e:
+        print(f"error: {e}", file=sys.stderr)
+        return 1
+    finally:
+        p.close()
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

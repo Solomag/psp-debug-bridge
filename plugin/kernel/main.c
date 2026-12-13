@@ -1,0 +1,1323 @@
+/*
+ * RemoteControl - kernel part (remotectrl.prx, loaded by ARK from SEPLUGINS).
+ *
+ *  - hooks the button-reading functions (sceCtrl syscalls and, in the XMB,
+ *    vshCtrlReadBufferPositive) and ORs in buttons sent from the PC;
+ *  - exports a small syscall library (RemoteCtrlLib) to the user-mode
+ *    network module remotectrl_net.prx: read the displayed frame, set input,
+ *    HOME / exit game;
+ *  - loads the PSP network modules and remotectrl_net.prx (in games only
+ *    after a delay, so the game reserves its memory first).
+ *
+ * Remote input always has a deadline: buttons are released by time even if
+ * the network module or the connection dies.
+ */
+#include <pspkernel.h>
+#include <pspsdk.h>
+#include <pspctrl.h>
+#include <pspdisplay.h>
+#include <pspdisplay_kernel.h>
+#include <psppower.h>
+#include <pspinit.h>
+#include <pspmodulemgr.h>
+#include <pspsysmem_kernel.h>
+#include <psputilsforkernel.h>
+#include <systemctrl.h>
+#include <systemctrl_se.h>
+#include <psploadexec_kernel.h>
+#include <string.h>
+#include <stdarg.h>
+#include <zlib.h>
+
+#include "rc_protocol.h"
+
+PSP_MODULE_INFO("RemoteCtrl", PSP_MODULE_KERNEL, 1, 0);
+
+#define XMB_DELAY_US  (8 * 1000 * 1000)
+#define MAX_PATH_LEN  128
+
+static char g_dir[MAX_PATH_LEN] = "ms0:/SEPLUGINS/RemoteControl/";
+static char g_log[MAX_PATH_LEN + 16];
+
+static struct {
+    int game_delay;      /* s */
+    int min_memory_kb;
+    int partition;
+    int enabled_game;
+    int enabled_hbw;     /* network in homebrew */
+    int hbw_delay;       /* s */
+    int hbw_reserve_kb;  /* held from start until the network loads */
+    int battery_log;     /* s between battery.csv lines, 0 = off */
+    char exclude[160];   /* comma-separated parts of EBOOT paths where we stay off */
+} cfg = { 20, 300, PSP_MEMORY_PARTITION_USER, 1, 1, 10, 700, 60, "ARK_01234" };
+static SceUID g_reserve = -1;
+
+/* ------------------------------------------------------------------ */
+/* small helpers (kernel libc is minimal)                              */
+/* ------------------------------------------------------------------ */
+
+static int fmt_uint(char *o, unsigned int v, int base, int width)
+{
+    char t[12];
+    int n = 0, i, k = 0;
+    do { int d = v % base; t[n++] = d < 10 ? '0' + d : 'A' + d - 10; v /= base; } while (v);
+    for (i = n; i < width; i++) o[k++] = '0';
+    while (n) o[k++] = t[--n];
+    return k;
+}
+
+/* %s %d %u %x %X(08) only */
+static int vformat(char *out, int max, const char *f, va_list ap)
+{
+    int n = 0;
+    char tmp[16];
+    for (; *f && n < max - 1; f++) {
+        if (*f != '%') { out[n++] = *f; continue; }
+        f++;
+        int k = 0;
+        const char *s = tmp;
+        if (*f == 's') { s = va_arg(ap, const char *); if (!s) s = "(null)"; k = strlen(s); }
+        else if (*f == 'd') { int v = va_arg(ap, int); if (v < 0) { tmp[0] = '-'; k = 1 + fmt_uint(tmp + 1, -v, 10, 0); } else k = fmt_uint(tmp, v, 10, 0); }
+        else if (*f == 'u') k = fmt_uint(tmp, va_arg(ap, unsigned int), 10, 0);
+        else if (*f == 'x') k = fmt_uint(tmp, va_arg(ap, unsigned int), 16, 0);
+        else if (*f == 'X') k = fmt_uint(tmp, va_arg(ap, unsigned int), 16, 8);
+        else { tmp[0] = *f; k = 1; }
+        while (k-- > 0 && n < max - 1) out[n++] = *s++;
+    }
+    out[n] = 0;
+    return n;
+}
+
+static void log_msg(const char *f, ...)
+{
+    char line[160];
+    va_list ap;
+    va_start(ap, f);
+    int n = vformat(line, sizeof(line) - 2, f, ap);
+    va_end(ap);
+    line[n++] = '\r';
+    line[n++] = '\n';
+    SceUID fd = sceIoOpen(g_log, PSP_O_WRONLY | PSP_O_CREAT | PSP_O_APPEND, 0777);
+    if (fd >= 0) {
+        sceIoWrite(fd, "[k] ", 4);
+        sceIoWrite(fd, line, n);
+        sceIoClose(fd);
+    }
+}
+
+static int parse_int(const char *s)
+{
+    int v = 0, neg = 0;
+    while (*s == ' ') s++;
+    if (*s == '-') { neg = 1; s++; }
+    while (*s >= '0' && *s <= '9') v = v * 10 + (*s++ - '0');
+    return neg ? -v : v;
+}
+
+static void read_config(void)
+{
+    char path[MAX_PATH_LEN + 16], buf[1024];
+    strcpy(path, g_dir);
+    strcat(path, "remotectrl.ini");
+    SceUID fd = sceIoOpen(path, PSP_O_RDONLY, 0);
+    if (fd < 0)
+        return;
+    int n = sceIoRead(fd, buf, sizeof(buf) - 1);
+    sceIoClose(fd);
+    if (n <= 0)
+        return;
+    buf[n] = 0;
+    char *line = buf;
+    while (line && *line) {
+        char *next = strchr(line, '\n');
+        if (next) *next++ = 0;
+        char *eq = strchr(line, '=');
+        if (line[0] != '#' && eq) {
+            *eq = 0;
+            const char *v = eq + 1;
+            if (!strcmp(line, "game_delay")) cfg.game_delay = parse_int(v);
+            else if (!strcmp(line, "min_memory_kb")) cfg.min_memory_kb = parse_int(v);
+            else if (!strcmp(line, "partition")) cfg.partition = parse_int(v);
+            else if (!strcmp(line, "games")) cfg.enabled_game = parse_int(v);
+            else if (!strcmp(line, "homebrew")) cfg.enabled_hbw = parse_int(v);
+            else if (!strcmp(line, "homebrew_delay")) cfg.hbw_delay = parse_int(v);
+            else if (!strcmp(line, "homebrew_reserve_kb")) cfg.hbw_reserve_kb = parse_int(v);
+            else if (!strcmp(line, "battery_log")) cfg.battery_log = parse_int(v);
+            else if (!strcmp(line, "exclude")) {
+                int k = 0;
+                while (v[k] && v[k] != '\r' && k < (int)sizeof(cfg.exclude) - 1) { cfg.exclude[k] = v[k]; k++; }
+                cfg.exclude[k] = 0;
+            }
+        }
+        line = next;
+    }
+}
+
+/* ------------------------------------------------------------------ */
+/* remote input                                                        */
+/* ------------------------------------------------------------------ */
+
+#define REMOTE_MASK (PSP_CTRL_SELECT | PSP_CTRL_START | PSP_CTRL_UP | PSP_CTRL_RIGHT | \
+                     PSP_CTRL_DOWN | PSP_CTRL_LEFT | PSP_CTRL_LTRIGGER | PSP_CTRL_RTRIGGER | \
+                     PSP_CTRL_TRIANGLE | PSP_CTRL_CIRCLE | PSP_CTRL_CROSS | PSP_CTRL_SQUARE | \
+                     PSP_CTRL_HOME | PSP_CTRL_NOTE | PSP_CTRL_SCREEN | \
+                     PSP_CTRL_VOLUP | PSP_CTRL_VOLDOWN)
+
+static volatile unsigned int r_buttons;      /* held by the PC until r_deadline */
+static volatile unsigned int r_deadline;     /* sceKernelGetSystemTimeLow() */
+static volatile int          r_active;
+static volatile unsigned char r_lx = 128, r_ly = 128, r_analog;
+static volatile unsigned int r_make, r_break; /* edges not yet seen by a latch read */
+static int g_hooks;
+
+/* Current remote buttons; expires the hold lazily. */
+static unsigned int remote_now(void)
+{
+    if (!r_active)
+        return 0;
+    if ((int)(sceKernelGetSystemTimeLow() - r_deadline) >= 0) {
+        r_break |= r_buttons;
+        r_active = 0;
+        return 0;
+    }
+    return r_buttons;
+}
+
+static void apply(SceCtrlData *pad, int n, int negative)
+{
+    int i;
+    if (n <= 0)
+        return;
+    unsigned int b = remote_now();
+    if (!r_active)
+        return;
+    for (i = 0; i < n && i < 64; i++) {
+        if (negative) pad[i].Buttons &= ~b;
+        else          pad[i].Buttons |= b;
+        if (r_analog) {
+            pad[i].Lx = r_lx;
+            pad[i].Ly = r_ly;
+        }
+    }
+}
+
+static void apply_latch(SceCtrlLatch *l, int consume)
+{
+    unsigned int b = remote_now();
+    l->uiMake    |= r_make;
+    l->uiBreak   |= r_break;
+    l->uiPress   |= b;
+    l->uiRelease &= ~b;
+    if (consume) {
+        r_make = 0;
+        r_break = 0;
+    }
+}
+
+static int (*o_peek_pos)(SceCtrlData *, int);
+static int (*o_peek_neg)(SceCtrlData *, int);
+static int (*o_read_pos)(SceCtrlData *, int);
+static int (*o_read_neg)(SceCtrlData *, int);
+static int (*o_peek_latch)(SceCtrlLatch *);
+static int (*o_read_latch)(SceCtrlLatch *);
+static int (*o_vsh_read)(SceCtrlData *, int);
+
+static int h_peek_pos(SceCtrlData *p, int c) { int r = o_peek_pos(p, c); apply(p, r, 0); return r; }
+static int h_peek_neg(SceCtrlData *p, int c) { int r = o_peek_neg(p, c); apply(p, r, 1); return r; }
+static int h_read_pos(SceCtrlData *p, int c) { int r = o_read_pos(p, c); apply(p, r, 0); return r; }
+static int h_read_neg(SceCtrlData *p, int c) { int r = o_read_neg(p, c); apply(p, r, 1); return r; }
+static int h_vsh_read(SceCtrlData *p, int c) { int r = o_vsh_read(p, c); apply(p, r, 0); return r; }
+/*
+ * With the hijack, kernel modules (the HOME menu) call these too. Edges
+ * (make/break) are kept for the game: a kernel caller sees only the held
+ * buttons and never consumes the edges.
+ */
+static int user_caller(void) { return (pspSdkGetK1() & 0x100000) != 0; }
+static void apply_latch_any(SceCtrlLatch *l, int consume)
+{
+    if (user_caller()) {
+        apply_latch(l, consume);
+    } else {
+        unsigned int b = remote_now();
+        l->uiPress   |= b;
+        l->uiRelease &= ~b;
+    }
+}
+static int h_peek_latch(SceCtrlLatch *l) { int r = o_peek_latch(l); if (r >= 0) apply_latch_any(l, 0); return r; }
+static int h_read_latch(SceCtrlLatch *l) { int r = o_read_latch(l); if (r >= 0) apply_latch_any(l, 1); return r; }
+
+static int hook_in(const char *mod, const char *lib, u32 nid, void *repl, void **orig)
+{
+    u32 f = sctrlHENFindFunction(mod, lib, nid);
+    if (!f)
+        return 0;
+    *orig = (void *)f;
+    sctrlHENPatchSyscall((void *)f, repl);
+    g_hooks++;
+    return 1;
+}
+
+/*
+ * Hijacking the function itself (ARK >= 5.0) catches every caller: games
+ * through syscalls and kernel modules such as the HOME menu (impose), which
+ * call the driver directly. Without it we patch the syscall only.
+ */
+typedef struct { unsigned int instr[5]; unsigned int extra[3]; } PatchData;  /* SctrlFunctionPatchData */
+static void (*s_hijack)(PatchData *, void *, void *, void **);
+static PatchData s_patch[6];
+static int s_npatch, g_hijacked;
+
+static int hook_ctrl(u32 nid, void *repl, void **orig)
+{
+    u32 f = sctrlHENFindFunction("sceController_Service", "sceCtrl", nid);
+    if (!f)
+        return 0;
+    if (s_hijack && s_npatch < 6) {
+        s_hijack(&s_patch[s_npatch++], (void *)f, repl, orig);
+        if (*orig) {
+            g_hooks++;
+            g_hijacked++;
+            return 1;
+        }
+    }
+    *orig = (void *)f;
+    sctrlHENPatchSyscall((void *)f, repl);
+    g_hooks++;
+    return 1;
+}
+
+static void install_ctrl_hooks(void)
+{
+    s_hijack = (void *)sctrlHENFindFunction("SystemControl", "SystemCtrlForKernel", 0xDB39A3EC);
+    /* user NIDs of the sceCtrl library (stable across firmwares) */
+    hook_ctrl(0x3A622550, h_peek_pos,   (void **)&o_peek_pos);
+    hook_ctrl(0xC152080A, h_peek_neg,   (void **)&o_peek_neg);
+    hook_ctrl(0x1F803938, h_read_pos,   (void **)&o_read_pos);
+    hook_ctrl(0x60B81F86, h_read_neg,   (void **)&o_read_neg);
+    hook_ctrl(0xB1D0E5CD, h_peek_latch, (void **)&o_peek_latch);
+    hook_ctrl(0x0B588501, h_read_latch, (void **)&o_read_latch);
+    sceKernelDcacheWritebackAll();
+    sceKernelIcacheInvalidateAll();
+}
+
+static void install_vsh_hook(void)
+{
+    /*
+     * The XMB reads buttons through sceVshBridge, which calls the hijacked
+     * driver functions anyway. Patching that syscall as well replaced ARK's
+     * own hook on it: ARK's VSH menu (SELECT) stopped opening. Only without
+     * the hijack (older CFW) is it needed.
+     */
+    if (o_vsh_read || g_hijacked)
+        return;
+    if (hook_in("sceVshBridge_Driver", "sceVshBridge", 0xC6395C03, h_vsh_read, (void **)&o_vsh_read)) {
+        sceKernelDcacheWritebackAll();
+        sceKernelIcacheInvalidateAll();
+    }
+}
+
+/* ------------------------------------------------------------------ */
+/* syscall library for remotectrl_net.prx                              */
+/* ------------------------------------------------------------------ */
+
+static int user_range_ok(const void *p, unsigned int len)
+{
+    unsigned int a = (unsigned int)p;
+    return a && !(a & 0x80000000) && !((a + len) & 0x80000000) && a + len >= a;
+}
+
+static unsigned short c8888_to_565(unsigned int c)
+{
+    return (unsigned short)(((c >> 3) & 0x1F) | (((c >> 10) & 0x3F) << 5) | (((c >> 19) & 0x1F) << 11));
+}
+
+/*
+ * The frame actually on screen. Games draw at a low priority; the HOME menu
+ * and system dialogs set a higher-priority frame buffer on top of it, which
+ * sceDisplayGetFrameBuf does not report. Priority 0 is the highest; the first
+ * one that is set wins. Looked up by the old NID (ARK maps it to 6.60).
+ */
+static void top_frame(void **top, int *bw, int *pf)
+{
+    static int (*get_internal)(int, void **, int *, int *, int *);
+    static int looked;
+    int pri, sync;
+    if (!looked) {
+        get_internal = (void *)sctrlHENFindFunction("sceDisplay_Service", "sceDisplay_driver", 0x5B5AEFAD);
+        looked = 1;
+        log_msg("GetFrameBufferInternal %X", (u32)get_internal);
+    }
+    if (get_internal) {
+        for (pri = 0; pri <= 2; pri++) {
+            void *t = NULL;
+            int w = 0, f = 0;
+            if (get_internal(pri, &t, &w, &f, &sync) >= 0 && t && w >= 480) {
+                static int last = -1;
+                if (pri != last) { log_msg("frame: priority %d (%X, w %d, fmt %d)", pri, (u32)t, w, f); last = pri; }
+                *top = t; *bw = w; *pf = f;
+                return;
+            }
+        }
+    }
+    sceDisplayGetFrameBuf(top, bw, pf, PSP_DISPLAY_SETBUF_IMMEDIATE);
+}
+
+/*
+ * Copy rows [y, y+n) of the displayed frame (480 wide) into dst as 16-bit
+ * pixels; step 2 takes every other row and pixel (n / 2 rows of 240).
+ * Returns the format of dst (RC_FMT_*) | src format << 8, or < 0.
+ */
+static int read_rows(int y, int n, void *dst, int step)
+{
+    int ret;
+    void *top = NULL;
+    int bw = 0, pf = 0;
+    if (y < 0 || n <= 0 || y + n > 272) {
+        ret = -1;
+        goto out;
+    }
+    /*
+     * Right after vblank the displayed buffer was just flipped in and stays
+     * untouched for a whole frame. Read it fast through the cache (after
+     * dropping stale lines) so the copy ends long before the next flip; slow
+     * uncached reads overran the frame and caught half-drawn sprites.
+     */
+    sceDisplayWaitVblankStart();
+    top_frame(&top, &bw, &pf);
+    if (!top || bw < 480 || bw > 1024) {
+        ret = -2;
+        goto out;
+    }
+    unsigned int base = ((unsigned int)top & 0x1FFFFFFF) | 0x80000000;
+    int bpp = pf == PSP_DISPLAY_PIXEL_FORMAT_8888 ? 4 : 2;
+    if (n * bw * bpp > 16 * 1024)
+        sceKernelDcacheWritebackInvalidateAll();   /* range bigger than the 16 KB cache */
+    else
+        sceKernelDcacheWritebackInvalidateRange((void *)(base + y * bw * bpp), n * bw * bpp);
+    unsigned short *d = (unsigned short *)dst;
+    int row, x;
+    if (pf == PSP_DISPLAY_PIXEL_FORMAT_8888) {
+        for (row = 0; row < n; row += step) {
+            const unsigned int *s = (const unsigned int *)(base + (y + row) * bw * 4);
+            for (x = 0; x < 480; x += step)
+                *d++ = c8888_to_565(s[x]);
+        }
+        ret = RC_FMT_565 | (pf << 8);
+    } else if (step == 2) {
+        for (row = 0; row < n; row += 2) {
+            const unsigned short *s = (const unsigned short *)(base + (y + row) * bw * 2);
+            for (x = 0; x < 480; x += 2)
+                *d++ = s[x];
+        }
+        ret = pf | (pf << 8);
+    } else {
+        for (row = 0; row < n; row++) {
+            memcpy(d, (const void *)(base + (y + row) * bw * 2), 480 * 2);
+            d += 480;
+        }
+        ret = pf | (pf << 8);
+    }
+out:
+    return ret;
+}
+
+int rcReadRows(int y, int n, void *dst)
+{
+    int k1 = pspSdkSetK1(0);
+    int ret = user_range_ok(dst, n * 480 * 2) ? read_rows(y, n, dst, 1) : -1;
+    pspSdkSetK1(k1);
+    return ret;
+}
+
+/*
+ * Screenshot compressed here, in kernel memory: games leave too little user
+ * memory for zlib and a frame copy. rcShotBegin grabs the frame (whole when
+ * there is room, else strip by strip from the display), rcShotRead hands out
+ * the zlib stream piece by piece, rcShotEnd frees everything.
+ */
+#define SHOT_W 480
+#define SHOT_H 272
+#define SHOT_STRIP 16
+#define Z_ARENA_SIZE (64 * 1024)
+#define SHOT_KEEP_FREE (200 * 1024)   /* leave the game this much kernel memory */
+
+static SceUID s_zblk = -1, s_fblk = -1;
+static unsigned char *s_arena;
+static unsigned int s_used;
+static unsigned short *s_frame, *s_strip;
+static z_stream s_z;
+static int s_y, s_done, s_active, s_half;
+
+/* bytes of n source rows in the shot (half size: n / 2 rows of 240) */
+static unsigned int shot_bytes(int n) { return s_half ? n / 2 * (SHOT_W / 2) * 2 : n * SHOT_W * 2; }
+
+/* Next strip of the frame into s_strip and the deflate input */
+static int next_strip(void)
+{
+    int r = read_rows(s_y, SHOT_STRIP, s_strip, s_half ? 2 : 1);
+    if (r < 0)
+        return r;
+    s_z.next_in = (Bytef *)s_strip;
+    s_z.avail_in = shot_bytes(SHOT_STRIP);
+    s_y += SHOT_STRIP;
+    return r;
+}
+
+static voidpf s_zalloc(voidpf o, uInt items, uInt size)
+{
+    (void)o;
+    unsigned int n = (items * size + 15) & ~15u;
+    if (s_used + n > Z_ARENA_SIZE) return Z_NULL;
+    voidpf r = s_arena + s_used;
+    s_used += n;
+    return r;
+}
+static void s_zfree(voidpf o, voidpf a) { (void)o; (void)a; }
+
+static void shot_free(void)
+{
+    if (s_active) deflateEnd(&s_z);
+    s_active = 0;
+    if (s_fblk >= 0) sceKernelFreePartitionMemory(s_fblk);
+    if (s_zblk >= 0) sceKernelFreePartitionMemory(s_zblk);
+    s_fblk = s_zblk = -1;
+    s_frame = NULL;
+}
+
+static SceUID kalloc(const char *name, unsigned int size, void **addr)
+{
+    SceUID b = sceKernelAllocPartitionMemory(1, name, PSP_SMEM_High, size, NULL);
+    *addr = b >= 0 ? sceKernelGetBlockHeadAddr(b) : NULL;
+    return b;
+}
+
+/* half = 1: 240 x 136 (live view) */
+int rcShotBegin(int half)
+{
+    int k1 = pspSdkSetK1(0);
+    int ret;
+    void *a;
+    shot_free();
+    s_half = half == 1;
+    s_zblk = kalloc("rc_z", Z_ARENA_SIZE + SHOT_W * SHOT_STRIP * 2, &a);
+    if (s_zblk < 0) { ret = s_zblk; goto out; }
+    s_arena = a;
+    s_strip = (unsigned short *)(s_arena + Z_ARENA_SIZE);
+    s_used = 0;
+    /* the whole frame in one go when there is room (a half frame is 64 KB): strips wait a vblank each */
+    if (sceKernelPartitionMaxFreeMemSize(1) > shot_bytes(SHOT_H) + SHOT_KEEP_FREE) {
+        s_fblk = kalloc("rc_frame", shot_bytes(SHOT_H), &a);
+        s_frame = s_fblk >= 0 ? a : NULL;
+    }
+    memset(&s_z, 0, sizeof(s_z));
+    s_y = 0;
+    if (s_frame) {
+        ret = read_rows(0, SHOT_H, s_frame, s_half ? 2 : 1);
+        s_z.next_in = (Bytef *)s_frame;
+        s_z.avail_in = shot_bytes(SHOT_H);
+        s_y = SHOT_H;
+    } else {
+        ret = next_strip();
+    }
+    if (ret < 0) { shot_free(); goto out; }
+    s_z.zalloc = s_zalloc;
+    s_z.zfree = s_zfree;
+    int zr = deflateInit2(&s_z, 1, Z_DEFLATED, 12, 5, Z_DEFAULT_STRATEGY);
+    if (zr != Z_OK) { log_msg("deflateInit2 %d", zr); shot_free(); ret = -100 + zr; goto out; }
+    s_active = 1;
+    s_done = 0;
+out:
+    pspSdkSetK1(k1);
+    return ret;
+}
+
+/* Next piece of the zlib stream into dst: bytes written, 0 at the end, < 0 error */
+int rcShotRead(void *dst, int max)
+{
+    int k1 = pspSdkSetK1(0);
+    int ret = 0;
+    if (!s_active || max <= 0 || !user_range_ok(dst, max)) { ret = s_done ? 0 : -1; goto out; }
+    s_z.next_out = dst;
+    s_z.avail_out = max;
+    while (s_z.avail_out && !s_done) {
+        if (s_z.avail_in == 0 && s_y < SHOT_H && next_strip() < 0) { ret = -2; goto out; }
+        int zr = deflate(&s_z, s_y >= SHOT_H ? Z_FINISH : Z_NO_FLUSH);
+        if (zr == Z_STREAM_END) s_done = 1;
+        else if (zr != Z_OK && zr != Z_BUF_ERROR) { ret = -3; goto out; }
+    }
+    ret = max - s_z.avail_out;
+out:
+    pspSdkSetK1(k1);
+    return ret;
+}
+
+int rcShotEnd(void)
+{
+    int k1 = pspSdkSetK1(0);
+    shot_free();
+    pspSdkSetK1(k1);
+    return 0;
+}
+
+/* zlib's default allocator is never used (zalloc is always set) */
+void *malloc(unsigned int n) { (void)n; return NULL; }
+void *calloc(unsigned int a, unsigned int b) { (void)a; (void)b; return NULL; }
+void free(void *p) { (void)p; }
+
+/* Hold buttons for ms milliseconds. analog: lx | ly << 8 | on << 16. */
+int rcInput(unsigned int buttons, unsigned int ms, unsigned int analog)
+{
+    int k1 = pspSdkSetK1(0);
+    if (ms > RC_MAX_HOLD_MS)
+        ms = RC_MAX_HOLD_MS;
+    unsigned int prev = remote_now();
+    buttons &= REMOTE_MASK;
+    r_active = 0;
+    r_buttons = buttons;
+    r_lx = analog & 0xFF;
+    r_ly = (analog >> 8) & 0xFF;
+    r_analog = (analog >> 16) & 1;
+    r_make |= buttons & ~prev;
+    r_break |= prev & ~buttons;
+    r_deadline = sceKernelGetSystemTimeLow() + ms * 1000;
+    r_active = ms > 0;
+    scePowerTick(PSP_POWER_TICK_ALL);
+    pspSdkSetK1(k1);
+    return 0;
+}
+
+int rcPowerTick(void)
+{
+    int k1 = pspSdkSetK1(0);
+    scePowerTick(PSP_POWER_TICK_ALL);
+    pspSdkSetK1(k1);
+    return 0;
+}
+
+/* Open the HOME menu (games). Returns < 0 if not available. */
+int rcHome(void)
+{
+    int k1 = pspSdkSetK1(0);
+    int ret = -1;
+    int (*home)(int) = (void *)sctrlHENFindFunction("sceImpose_Driver", "sceImpose_driver", 0x381BD9E7);
+    if (home)
+        ret = home(1);
+    pspSdkSetK1(k1);
+    return ret;
+}
+
+int rcExitGame(void)
+{
+    int k1 = pspSdkSetK1(0);
+    int ret = -1;
+    if (sceKernelInitApitype() < 0x200)
+        ret = sctrlKernelExitVSH(NULL);
+    pspSdkSetK1(k1);
+    return ret;
+}
+
+/*
+ * scePower functions by their user NIDs (stable across firmwares; the SDK's
+ * kernel stubs for 6.60 do not cover them all). -0x7FFF if not found.
+ */
+static int power_call(u32 nid)
+{
+    int (*f)(void) = (void *)sctrlHENFindFunction("scePower_Service", "scePower", nid);
+    return f ? f() : -0x7FFF;
+}
+
+/*
+ * Reboot / launch run in a kernel thread after a short pause, so the
+ * network module has time to send its reply first.
+ */
+static char s_run_path[MAX_PATH_LEN + 128];
+static int s_run_kind;   /* RC_RUN_* or -1 - RC_REBOOT_* */
+
+static int launch_thread(SceSize args, void *argp)
+{
+    (void)args; (void)argp;
+    sceKernelDelayThread(500 * 1000);
+    int kind = s_run_kind, r = -1;
+    if (kind == RC_RUN_EBOOT || kind == RC_RUN_ISO) {
+        struct SceKernelLoadExecVSHParam param;
+        memset(&param, 0, sizeof(param));
+        param.size = sizeof(param);
+        if (kind == RC_RUN_EBOOT) {
+            param.args = strlen(s_run_path) + 1;
+            param.argp = s_run_path;
+            param.key = "game";
+            log_msg("run eboot %s", s_run_path);
+            r = sctrlKernelLoadExecVSHWithApitype(PSP_INIT_APITYPE_MS2, s_run_path, &param);
+        } else {
+            /* the way ARK's own menu starts an ISO: Inferno driver, UMD emulation */
+            static char disc[] = "disc0:/PSP_GAME/SYSDIR/EBOOT.BIN";
+            param.args = sizeof(disc);
+            param.argp = disc;
+            param.key = "umdemu";
+            log_msg("run iso %s", s_run_path);
+            sctrlSESetBootConfFileIndex(MODE_INFERNO);
+            sctrlSESetUmdFile(s_run_path);
+            r = sctrlKernelLoadExecVSHWithApitype(PSP_INIT_APITYPE_UMD_EMU_MS1, s_run_path, &param);
+        }
+    } else if (kind == -1 - RC_REBOOT_XMB) {
+        log_msg("exit to xmb");
+        r = sctrlKernelExitVSH(NULL);
+    } else if (kind == -1 - RC_REBOOT_COLD) {
+        /* no kernel stub in the SDK: take it by its (stable) user NID */
+        int (*cold)(int) = (void *)sctrlHENFindFunction("scePower_Service", "scePower", 0x0442D852);
+        log_msg("cold reset %X", (u32)cold);
+        r = cold ? cold(0) : -1;
+    } else if (kind == -1 - RC_REBOOT_OFF) {
+        log_msg("power off");
+        r = power_call(0x2B7C7CF4);   /* scePowerRequestStandby */
+    }
+    log_msg("  -> %X", r);
+    return sceKernelExitDeleteThread(0);
+}
+
+static int start_launch(int kind)
+{
+    SceUID th = sceKernelCreateThread("rc_launch", launch_thread, 0x10, 0x1000, 0, NULL);
+    if (th < 0)
+        return th;
+    s_run_kind = kind;
+    return sceKernelStartThread(th, 0, NULL);
+}
+
+/* Start an EBOOT (homebrew) or an ISO from the Memory Stick. */
+int rcRun(const char *path, int kind)
+{
+    int k1 = pspSdkSetK1(0);
+    int ret = -1, i;
+    if ((kind == RC_RUN_EBOOT || kind == RC_RUN_ISO) && user_range_ok(path, 1)) {
+        int ended = 0;
+        for (i = 0; i < (int)sizeof(s_run_path) - 1 && user_range_ok(path + i, 1); i++) {
+            if (!path[i]) { ended = 1; break; }
+            s_run_path[i] = path[i];
+        }
+        s_run_path[i] = 0;
+        SceIoStat st;
+        memset(&st, 0, sizeof(st));
+        if (i == 0 || !ended)
+            ret = -2;                       /* empty or too long */
+        else if ((ret = sceIoGetstat(s_run_path, &st)) >= 0)
+            ret = start_launch(kind);
+    }
+    pspSdkSetK1(k1);
+    return ret;
+}
+
+int rcReboot(int mode)
+{
+    int k1 = pspSdkSetK1(0);
+    int ret = (mode == RC_REBOOT_XMB || mode == RC_REBOOT_COLD || mode == RC_REBOOT_OFF)
+              ? start_launch(-1 - mode) : -1;
+    pspSdkSetK1(k1);
+    return ret;
+}
+
+/* System info into out[0..n): see RC_INFO_* in rc_protocol.h. Returns count. */
+int rcInfo(int *out, int n)
+{
+    int k1 = pspSdkSetK1(0);
+    int v[RC_INFO_COUNT], i;
+    v[RC_INFO_BATT_PERCENT] = power_call(0x2085D15D);   /* scePowerGetBatteryLifePercent */
+    v[RC_INFO_BATT_MINUTES] = power_call(0x8EFB3FA2);   /* scePowerGetBatteryLifeTime */
+    v[RC_INFO_BATT_MV]      = power_call(0x483CE86B);   /* scePowerGetBatteryVolt */
+    v[RC_INFO_BATT_TEMP]    = power_call(0x28E12023);   /* scePowerGetBatteryTemp */
+    v[RC_INFO_BATT_EXISTS]  = power_call(0x0AFD0D8B);   /* scePowerIsBatteryExist */
+    v[RC_INFO_CHARGING]     = power_call(0x1E490401);   /* scePowerIsBatteryCharging */
+    v[RC_INFO_AC]           = power_call(0x87440F5E);   /* scePowerIsPowerOnline */
+    v[RC_INFO_CPU_MHZ]      = power_call(0xFEE03A2F);   /* scePowerGetCpuClockFrequency */
+    v[RC_INFO_BUS_MHZ]      = power_call(0x478FE6F5);   /* scePowerGetBusClockFrequency */
+    v[RC_INFO_FW]           = sceKernelDevkitVersion();
+    v[RC_INFO_HEN]          = sctrlHENGetVersion();
+    v[RC_INFO_HEN_MINOR]    = sctrlHENGetMinorVersion();
+    v[RC_INFO_APITYPE]      = sceKernelInitApitype();
+    if (n > RC_INFO_COUNT) n = RC_INFO_COUNT;
+    if (n <= 0 || !user_range_ok(out, n * 4))
+        n = -1;
+    else
+        for (i = 0; i < n; i++) out[i] = v[i];
+    pspSdkSetK1(k1);
+    return n;
+}
+
+/*
+ * Screen on/off with Wi-Fi left on (the PSP cannot wake from sleep over the
+ * network). Brightness 0 switches the backlight off. Looked up at run time
+ * by the old NIDs (ARK's resolver maps them to 6.60): if missing, -1.
+ */
+static int s_saved_brightness = -1;
+
+int rcScreen(int on)
+{
+    int k1 = pspSdkSetK1(0);
+    int ret = -1;
+    void (*set)(int, int) = (void *)sctrlHENFindFunction("sceDisplay_Service", "sceDisplay_driver", 0x9E3C6DC6);
+    void (*get)(int *, int *) = (void *)sctrlHENFindFunction("sceDisplay_Service", "sceDisplay_driver", 0x31C4BAA8);
+    if (set) {
+        int level = 0, unk = 0;
+        if (get) get(&level, &unk);
+        if (!on) {
+            if (level > 0) s_saved_brightness = level;
+            set(0, 0);
+            ret = 0;
+        } else if (get && level > 0) {
+            ret = 1;   /* already on: keep the user's brightness, but wake an idle backlight */
+            scePowerTick(PSP_POWER_TICK_ALL);
+        } else {
+            set(s_saved_brightness > 0 ? s_saved_brightness : 72, 0);
+            ret = 1;
+            scePowerTick(PSP_POWER_TICK_ALL);
+        }
+    }
+    log_msg("screen %d: set %X get %X -> %d", on, (u32)set, (u32)get, ret);
+    pspSdkSetK1(k1);
+    return ret;
+}
+
+/*
+ * Module and thread list for `psp ps`, one line per call (see rc_protocol.h).
+ * idx 0 takes a fresh id list; later calls walk it.
+ */
+static int format(char *out, int max, const char *f, ...);
+#define PS_MAX 256
+static SceUID s_ps_ids[PS_MAX];
+static int s_ps_n, s_ps_kind = -1;
+
+static void copy_name(char *d, const char *s, int max)
+{
+    int i;
+    for (i = 0; i < max - 1 && s[i]; i++)
+        d[i] = (s[i] == '|' || s[i] < ' ') ? '_' : s[i];
+    d[i] = 0;
+}
+
+int rcPsItem(int kind, int idx, char *out, int max)
+{
+    int k1 = pspSdkSetK1(0);
+    int ret = -1;
+    char line[160];
+    if ((kind != RC_PS_MODULES && kind != RC_PS_THREADS) || idx < 0 || max < 2 || !user_range_ok(out, max))
+        goto out;
+    if (idx == 0) {
+        int n = 0, i;
+        s_ps_kind = kind;
+        memset(s_ps_ids, 0, sizeof(s_ps_ids));
+        if (kind == RC_PS_MODULES) {
+            u32 cnt = 0;
+            /* size in bytes here (64 ids came back for 256); cnt is the total, filled or not */
+            ret = sceKernelGetModuleIdListForKernel(s_ps_ids, sizeof(s_ps_ids), &cnt, 0);
+            n = (int)cnt;
+        } else {
+            /* entries here, per the SDK (if it is bytes too, fewer come back: still inside the buffer) */
+            ret = sceKernelGetThreadmanIdList(SCE_KERNEL_TMID_Thread, s_ps_ids, PS_MAX, &n);
+        }
+        if (ret < 0) { s_ps_n = 0; goto out; }
+        n = n < 0 ? 0 : n > PS_MAX ? PS_MAX : n;
+        /* the count may be the total, not what was filled: stop at the first empty entry */
+        for (i = 0; i < n && s_ps_ids[i] > 0; i++)
+            ;
+        s_ps_n = i;
+    }
+    if (kind != s_ps_kind) { ret = -1; goto out; }
+    if (idx >= s_ps_n) { ret = 0; goto out; }
+    SceUID id = s_ps_ids[idx];
+    char name[33];
+    int n;
+    if (kind == RC_PS_MODULES) {
+        SceKernelModuleInfo mi;
+        memset(&mi, 0, sizeof(mi));
+        mi.size = sizeof(mi);
+        if (sceKernelQueryModuleInfo(id, &mi) < 0) {
+            n = format(line, sizeof(line), "M|%x|(gone)|0|0|0|0|0\n", id);
+        } else {
+            char raw[29];
+            memcpy(raw, mi.name, 28);
+            raw[28] = 0;
+            copy_name(name, raw, sizeof(name));
+            n = format(line, sizeof(line), "M|%x|%s|%x|%x|%x|%x|%x\n", id, name, mi.text_addr, mi.text_size,
+                       mi.data_size, mi.bss_size, mi.attribute);
+        }
+    } else {
+        SceKernelThreadInfo ti;
+        memset(&ti, 0, sizeof(ti));
+        ti.size = sizeof(ti);
+        if (sceKernelReferThreadStatus(id, &ti) < 0) {
+            n = format(line, sizeof(line), "T|%x|(gone)|0|0|0|0|0\n", id);
+        } else {
+            char raw[33];
+            memcpy(raw, ti.name, 32);
+            raw[32] = 0;
+            copy_name(name, raw, sizeof(name));
+            n = format(line, sizeof(line), "T|%x|%s|%x|%x|%x|%x|%x\n", id, name, ti.currentPriority, ti.status,
+                       ti.attr, ti.stackSize, ti.waitType);
+        }
+    }
+    if (n > max - 1) n = max - 1;
+    memcpy(out, line, n);
+    out[n] = 0;
+    ret = n;
+out:
+    pspSdkSetK1(k1);
+    return ret;
+}
+
+/*
+ * Load / start or stop / unload a .prx from the Memory Stick. The work runs in
+ * a kernel thread (module_start may take a while); the caller waits up to
+ * 10 s. Only modules loaded here can be stopped here.
+ */
+#define LOADED_MAX 8
+static struct { SceUID uid; char path[MAX_PATH_LEN + 128]; } s_loaded[LOADED_MAX];
+static char s_load_path[MAX_PATH_LEN + 128];
+static int s_load_op, s_load_slot;
+static volatile int s_load_busy, s_load_result;
+
+static int loaded_alive(int i)
+{
+    SceKernelModuleInfo mi;
+    memset(&mi, 0, sizeof(mi));
+    mi.size = sizeof(mi);
+    return s_loaded[i].uid > 0 && sceKernelQueryModuleInfo(s_loaded[i].uid, &mi) >= 0;
+}
+
+static int load_thread(SceSize args, void *argp)
+{
+    (void)args; (void)argp;
+    int r, st = 0, slot = s_load_slot;
+    /*
+     * module_start / module_stop run in a thread the loader makes with the
+     * stack the module asks for, else 256 KB: in a game that failed with "no
+     * memory" (0x80020190). Only then try again with a 16 KB stack (the
+     * option overrides the module's own size, which may be bigger).
+     */
+    SceKernelSMOption so;
+    memset(&so, 0, sizeof(so));
+    so.size = sizeof(so);
+    so.stacksize = 16 * 1024;
+    if (s_load_op == RC_LOAD_START) {
+        SceUID m = sceKernelLoadModule(s_load_path, 0, NULL);
+        r = m;
+        if (m >= 0) {
+            r = sceKernelStartModule(m, strlen(s_load_path) + 1, s_load_path, &st, NULL);
+            if (r == (int)0x80020190)
+                r = sceKernelStartModule(m, strlen(s_load_path) + 1, s_load_path, &st, &so);
+            if (r < 0) {
+                sceKernelUnloadModule(m);
+            } else {
+                s_loaded[slot].uid = m;
+                strcpy(s_loaded[slot].path, s_load_path);
+                r = m;
+            }
+        }
+        log_msg("load %s -> %X (start status %X)", s_load_path, r, st);
+    } else {
+        SceUID m = s_loaded[slot].uid;
+        r = sceKernelStopModule(m, 0, NULL, &st, NULL);
+        if (r == (int)0x80020190)
+            r = sceKernelStopModule(m, 0, NULL, &st, &so);
+        /* stopped already (an earlier unload failed): just unload */
+        if (r >= 0 || r == (int)0x80020134 || r == (int)0x80020135)
+            r = sceKernelUnloadModule(m);
+        if (r >= 0 || !loaded_alive(slot)) {
+            s_loaded[slot].uid = 0;
+            s_loaded[slot].path[0] = 0;
+        }
+        log_msg("unload %s (%X) -> %X (stop status %X)", s_load_path, m, r, st);
+    }
+    s_load_result = r;
+    s_load_busy = 0;
+    return sceKernelExitDeleteThread(0);
+}
+
+/* Memory Stick paths ignore case */
+static int path_eq(const char *a, const char *b)
+{
+    for (;; a++, b++) {
+        char x = *a, y = *b;
+        if (x >= 'a' && x <= 'z') x -= 32;
+        if (y >= 'a' && y <= 'z') y -= 32;
+        if (x != y) return 0;
+        if (!x) return 1;
+    }
+}
+
+/* Copy a NUL-terminated user string; length, or < 0 if empty / too long / bad */
+static int copy_user_path(char *dst, int max, const char *src)
+{
+    int i;
+    for (i = 0; ; i++) {
+        if (!user_range_ok(src + i, 1)) { dst[0] = 0; return -1; }
+        if (!src[i]) break;
+        if (i == max - 1) { dst[0] = 0; return -2; }   /* no room for the end */
+        dst[i] = src[i];
+    }
+    dst[i] = 0;
+    return i ? i : -2;
+}
+
+int rcLoad(const char *path, int op)
+{
+    int k1 = pspSdkSetK1(0);
+    int ret = -1, i, slot = -1, t;
+    char p[sizeof(s_load_path)];
+    if (op != RC_LOAD_START && op != RC_LOAD_STOP)
+        goto out;
+    if (s_load_busy) { ret = RC_LOAD_ERR_BUSY; goto out; }
+    if (copy_user_path(p, sizeof(p), path) < 0) { ret = RC_LOAD_ERR_PATH; goto out; }
+    for (i = 0; i < LOADED_MAX; i++) {
+        if (s_loaded[i].uid > 0 && !loaded_alive(i)) {   /* unloaded itself meanwhile */
+            s_loaded[i].uid = 0;
+            s_loaded[i].path[0] = 0;
+        }
+        if (s_loaded[i].uid > 0 && path_eq(s_loaded[i].path, p))
+            slot = i;
+    }
+    if (op == RC_LOAD_START) {
+        if (slot >= 0) { ret = RC_LOAD_ERR_LOADED; goto out; }
+        for (i = 0; i < LOADED_MAX && slot < 0; i++)
+            if (s_loaded[i].uid <= 0) slot = i;
+        if (slot < 0) { ret = RC_LOAD_ERR_FULL; goto out; }
+    } else if (slot < 0) {
+        ret = RC_LOAD_ERR_UNKNOWN;
+        goto out;
+    }
+    strcpy(s_load_path, p);
+    s_load_op = op;
+    s_load_slot = slot;
+    s_load_busy = 1;
+    SceUID th = sceKernelCreateThread("rc_load", load_thread, 0x20, 0x2000, 0, NULL);
+    if (th < 0 || (ret = sceKernelStartThread(th, 0, NULL)) < 0) {
+        if (th >= 0) sceKernelDeleteThread(th);
+        s_load_busy = 0;
+        ret = th < 0 ? th : ret;
+        goto out;
+    }
+    for (t = 0; t < 500 && s_load_busy; t++)
+        sceKernelDelayThread(20 * 1000);
+    ret = s_load_busy ? RC_LOAD_ERR_TIMEOUT : s_load_result;
+out:
+    pspSdkSetK1(k1);
+    return ret;
+}
+
+/*
+ * Battery log: one CSV line every battery_log seconds, in the XMB, games and
+ * homebrew, PC or not, until the PSP switches off (the last line shows where
+ * the battery gave out). Starts over in battery.old.csv past 256 KB.
+ */
+typedef struct { unsigned short year, month, day, hour, minute, second; unsigned int us; } RtcTime;
+static int is_homebrew(void);
+
+static int format(char *out, int max, const char *f, ...)
+{
+    va_list ap;
+    va_start(ap, f);
+    int n = vformat(out, max, f, ap);
+    va_end(ap);
+    return n;
+}
+
+static int put2(char *p, int v) { p[0] = '0' + (v / 10) % 10; p[1] = '0' + v % 10; return 2; }
+
+static int battery_thread(SceSize args, void *argp)
+{
+    (void)args; (void)argp;
+    char path[MAX_PATH_LEN + 24], old[MAX_PATH_LEN + 24], line[128];
+    int (*now)(RtcTime *) = (void *)sctrlHENFindFunction("sceRTC_Service", "sceRtc", 0xE7C27D1B);
+    int api = sceKernelInitApitype();
+    const char *mode = api >= 0x200 ? "xmb" : is_homebrew() ? "homebrew" : "game";
+    if (!now)
+        log_msg("battery log: sceRtcGetCurrentClockLocalTime not found, times will be 0");
+    strcpy(path, g_dir); strcat(path, "battery.csv");
+    strcpy(old, g_dir);  strcat(old, "battery.old.csv");
+    for (;;) {
+        RtcTime t;
+        int n = 0;
+        memset(&t, 0, sizeof(t));
+        if (now) now(&t);
+        n += fmt_uint(line + n, t.year, 10, 0); line[n++] = '-';
+        n += put2(line + n, t.month); line[n++] = '-';
+        n += put2(line + n, t.day);   line[n++] = ' ';
+        n += put2(line + n, t.hour);  line[n++] = ':';
+        n += put2(line + n, t.minute); line[n++] = ':';
+        n += put2(line + n, t.second);
+        n += format(line + n, sizeof(line) - n, ",%d,%d,%d,%d,%d,%d,%s\r\n",
+                    power_call(0x2085D15D), power_call(0x8EFB3FA2), power_call(0x483CE86B),
+                    power_call(0x28E12023), power_call(0x1E490401), power_call(0x87440F5E), mode);
+
+        SceUID fd = sceIoOpen(path, PSP_O_RDONLY, 0);
+        int fresh = fd < 0;
+        if (!fresh) {
+            SceOff sz = sceIoLseek(fd, 0, PSP_SEEK_END);
+            sceIoClose(fd);
+            if (sz > 256 * 1024) {
+                sceIoRemove(old);
+                sceIoRename(path, old);
+                fresh = 1;
+            }
+        }
+        fd = sceIoOpen(path, PSP_O_WRONLY | PSP_O_CREAT | PSP_O_APPEND, 0777);
+        if (fd >= 0) {
+            if (fresh) {
+                const char *h = "time,percent,minutes_left,mV,temp_C,charging,ac,mode\r\n";
+                sceIoWrite(fd, h, strlen(h));
+            }
+            sceIoWrite(fd, line, n);
+            sceIoClose(fd);
+        }
+        sceKernelDelayThread(cfg.battery_log * 1000 * 1000);
+    }
+    return 0;
+}
+
+/* Kernel status for PING: hooks | (vsh hook << 8) */
+int rcStatus(void)
+{
+    return g_hooks | ((o_vsh_read != NULL || g_hijacked) << 8);
+}
+
+/* ------------------------------------------------------------------ */
+/* startup                                                             */
+/* ------------------------------------------------------------------ */
+
+/* Homebrew launched from the Memory Stick (not UMD/ISO/PSN, not PS1). */
+static int is_homebrew(void)
+{
+    int t = sceKernelInitApitype();
+    return t == 0x141 || t == 0x152;
+}
+
+/* Case-insensitive: does s contain the word w (w has length n)? */
+static int contains_ci(const char *s, const char *w, int n)
+{
+    int i, j;
+    if (n <= 0) return 0;
+    for (i = 0; s[i]; i++) {
+        for (j = 0; j < n && s[i + j]; j++) {
+            char a = s[i + j], b = w[j];
+            if (a >= 'a' && a <= 'z') a -= 32;
+            if (b >= 'a' && b <= 'z') b -= 32;
+            if (a != b) break;
+        }
+        if (j == n) return 1;
+    }
+    return 0;
+}
+
+/* Is the running EBOOT in the exclude list (e.g. ARK's launcher with its FTP)? */
+static int is_excluded(const char *path)
+{
+    const char *p = cfg.exclude;
+    while (*p) {
+        const char *e = p;
+        while (*e && *e != ',') e++;
+        while (p < e && *p == ' ') p++;
+        int n = e - p;
+        while (n > 0 && p[n - 1] == ' ') n--;
+        if (contains_ci(path, p, n)) return 1;
+        p = *e ? e + 1 : e;
+    }
+    return 0;
+}
+
+/* Folder name of the EBOOT (".../GAME/CAT_x/SPD/EBOOT.PBP" -> "SPD"), max 15 chars */
+static void eboot_name(const char *path, char *out)
+{
+    int n = strlen(path), end = -1, start = 0, i;
+    for (i = n - 1; i >= 0; i--)
+        if (path[i] == '/') { if (end < 0) end = i; else { start = i + 1; break; } }
+    if (end <= start) { strcpy(out, "-"); return; }
+    n = end - start;
+    if (n > 15) n = 15;
+    for (i = 0; i < n; i++) out[i] = (path[start + i] == '|' || path[start + i] == ' ') ? '_' : path[start + i];
+    out[n] = 0;
+}
+
+/* pid 0 = default partition of the module */
+static int load_and_start(const char *path, int pid, int argl, const void *args)
+{
+    SceKernelLMOption opt, *po = NULL;
+    if (pid > 0 && pid != PSP_MEMORY_PARTITION_USER) {
+        memset(&opt, 0, sizeof(opt));
+        opt.size = sizeof(opt);
+        opt.mpidtext = pid;
+        opt.mpiddata = pid;
+        opt.access = 1;
+        po = &opt;
+    }
+    SceUID m = sceKernelLoadModule(path, 0, po);
+    if (m < 0)
+        return m;
+    int st;
+    int r = sceKernelStartModule(m, argl, (void *)args, &st, NULL);
+    return r < 0 ? r : m;
+}
+
+static int init_thread(SceSize args, void *argp)
+{
+    (void)args; (void)argp;
+    read_config();
+    int xmb = sceKernelInitApitype() >= 0x200;
+    int hbw = !xmb && is_homebrew();
+    const char *file = sceKernelInitFileName();
+    char name[16] = "-";
+    if (!file) file = "";
+    if (hbw) eboot_name(file, name);
+    /* loading a module into partition 5 (volatile memory) powered the PSP off */
+    if (cfg.partition <= 0 || cfg.partition == 5)
+        cfg.partition = PSP_MEMORY_PARTITION_USER;
+    log_msg("apitype %x (%s), hooks %d, %s", sceKernelInitApitype(), xmb ? "xmb" : hbw ? "homebrew" : "game",
+            g_hooks, file);
+
+    if (hbw) {
+        if (!cfg.enabled_hbw || is_excluded(file)) {
+            if (g_reserve >= 0) { sceKernelFreePartitionMemory(g_reserve); g_reserve = -1; }
+            log_msg("homebrew %s: network off (%s)", name, cfg.enabled_hbw ? "exclude list" : "homebrew=0");
+            return sceKernelExitDeleteThread(0);
+        }
+        sceKernelDelayThread(cfg.hbw_delay * 1000 * 1000);
+        if (g_reserve >= 0) {
+            log_msg("free reserve: %X", sceKernelFreePartitionMemory(g_reserve));
+            g_reserve = -1;
+        }
+        unsigned int fr = sceKernelPartitionMaxFreeMemSize(cfg.partition);
+        log_msg("partition %d max free %u KB", cfg.partition, fr / 1024);
+        if (fr < (unsigned int)cfg.min_memory_kb * 1024) {
+            log_msg("not enough memory, network off in this homebrew (buttons hook stays)");
+            return sceKernelExitDeleteThread(0);
+        }
+    } else if (xmb) {
+        int i;
+        for (i = 0; i < 600 && !sceKernelFindModuleByName("vsh_module"); i++)
+            sceKernelDelayThread(100 * 1000);
+        install_vsh_hook();
+        log_msg("vsh hook %d (hijack %d)", o_vsh_read != NULL, g_hijacked);
+        sceKernelDelayThread(XMB_DELAY_US);
+    } else {
+        if (!cfg.enabled_game) {
+            log_msg("games=0: network not started in games");
+            return sceKernelExitDeleteThread(0);
+        }
+        sceKernelDelayThread(cfg.game_delay * 1000 * 1000);
+        unsigned int fr = sceKernelPartitionMaxFreeMemSize(cfg.partition);
+        log_msg("partition %d max free %u KB", cfg.partition, fr / 1024);
+        if (fr < (unsigned int)cfg.min_memory_kb * 1024) {
+            log_msg("not enough memory, network off in this game (buttons hook stays)");
+            return sceKernelExitDeleteThread(0);
+        }
+    }
+
+    /*
+     * System network modules: skip the ones already loaded (games with
+     * multiplayer load them themselves: a second copy powered the PSP off),
+     * the rest go to their default partition. Only our own module goes to
+     * the chosen partition.
+     */
+    static const struct { const char *path, *name; } mods[] = {
+        { "flash0:/kd/ifhandle.prx",        "sceNetIfhandle_Service" },
+        { "flash0:/kd/pspnet.prx",          "sceNet_Library" },
+        { "flash0:/kd/pspnet_inet.prx",     "sceNetInet_Library" },
+        { "flash0:/kd/pspnet_apctl.prx",    "sceNetApctl_Library" },
+    };
+    unsigned int i;
+    for (i = 0; i < sizeof(mods) / sizeof(mods[0]); i++) {
+        if (sceKernelFindModuleByName(mods[i].name)) {
+            log_msg("%s already loaded", mods[i].name);
+            continue;
+        }
+        log_msg("load %s ...", mods[i].path);
+        log_msg("  -> %X, p2 max free %d KB", load_and_start(mods[i].path, 0, 0, NULL),
+                (int)sceKernelPartitionMaxFreeMemSize(PSP_MEMORY_PARTITION_USER) / 1024);
+    }
+
+    char path[MAX_PATH_LEN + 32], arg[MAX_PATH_LEN + 40];
+    strcpy(path, g_dir);
+    strcat(path, "remotectrl_net.prx");
+    strcpy(arg, g_dir);
+    strcat(arg, xmb ? "|xmb|" : hbw ? "|hbw|" : "|game|");
+    {
+        char t[4] = { '0' + cfg.partition / 10, '0' + cfg.partition % 10, 0, 0 };
+        strcat(arg, t);
+    }
+    strcat(arg, "|");
+    strcat(arg, name);
+    log_msg("load net into partition %d ...", cfg.partition);
+    log_msg("  -> %X, p2 max free %d KB", load_and_start(path, cfg.partition, strlen(arg) + 1, arg),
+            (int)sceKernelPartitionMaxFreeMemSize(PSP_MEMORY_PARTITION_USER) / 1024);
+    return sceKernelExitDeleteThread(0);
+}
+
+int module_start(SceSize args, void *argp)
+{
+    if (args > 0 && argp) {
+        /* ARK passes the path of this prx: keep its folder */
+        const char *p = (const char *)argp;
+        int n = strlen(p), cut = -1, i;
+        for (i = 0; i < n && i < MAX_PATH_LEN - 1; i++)
+            if (p[i] == '/') cut = i;
+        if (cut > 0) {
+            memcpy(g_dir, p, cut + 1);
+            g_dir[cut + 1] = 0;
+        }
+    }
+    strcpy(g_log, g_dir);
+    strcat(g_log, "remotectrl.log");
+
+    /* keep the log small: start over when it grows past 32 KB */
+    SceUID fd = sceIoOpen(g_log, PSP_O_RDONLY, 0);
+    if (fd >= 0) {
+        SceOff sz = sceIoLseek(fd, 0, PSP_SEEK_END);
+        sceIoClose(fd);
+        if (sz > 32 * 1024) {
+            fd = sceIoOpen(g_log, PSP_O_WRONLY | PSP_O_TRUNC, 0777);
+            if (fd >= 0) sceIoClose(fd);
+        }
+    }
+    log_msg("=== RemoteCtrl %s ===", RC_VERSION);
+
+    install_ctrl_hooks();
+    log_msg("ctrl hooks %d, hijacked %d (hijack %X)", g_hooks, g_hijacked, (u32)s_hijack);
+    install_vsh_hook();   /* usually too early in the XMB; retried in init_thread */
+
+    /*
+     * Homebrew often take all free user memory for their heap at start
+     * (SPD left 256 KB). We start before the homebrew does, so hold some
+     * memory now and give it to the network modules after homebrew_delay.
+     */
+    read_config();
+    if (sceKernelInitApitype() < 0x200 && is_homebrew() && cfg.enabled_hbw && cfg.hbw_reserve_kb > 0) {
+        const char *file = sceKernelInitFileName();
+        int part = (cfg.partition <= 0 || cfg.partition == 5) ? PSP_MEMORY_PARTITION_USER : cfg.partition;
+        if (!is_excluded(file ? file : "")) {
+            g_reserve = sceKernelAllocPartitionMemory(part, "rc_reserve", PSP_SMEM_High,
+                                                      cfg.hbw_reserve_kb * 1024, NULL);
+            log_msg("reserve %d KB for the network: %X", cfg.hbw_reserve_kb, g_reserve);
+        }
+    }
+
+    SceUID th = sceKernelCreateThread("rc_init", init_thread, 0x40, 0x1000, 0, NULL);
+    if (th >= 0)
+        sceKernelStartThread(th, 0, NULL);
+    else if (g_reserve >= 0) {
+        sceKernelFreePartitionMemory(g_reserve);
+        g_reserve = -1;
+    }
+
+    if (cfg.battery_log > 0) {
+        SceUID bt = sceKernelCreateThread("rc_battery", battery_thread, 0x70, 0x1000, 0, NULL);
+        if (bt >= 0)
+            sceKernelStartThread(bt, 0, NULL);
+    }
+    return 0;
+}
+
+int module_stop(SceSize args, void *argp)
+{
+    (void)args; (void)argp;
+    r_active = 0;
+    /* the driver functions stay hijacked into this module: refuse to unload */
+    return 1;
+}

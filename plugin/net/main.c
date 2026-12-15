@@ -189,10 +189,12 @@ static int shared_up(void)
  * trampoline (the 2 moved instructions and a jump back).
  */
 static unsigned int g_tramp[3][4] __attribute__((aligned(16)));
+static volatile int g_terms;    /* term calls seen by the hooks */
 
 static void let_go(void)
 {
     int t;
+    g_terms++;
     g_leaving = 1;
     /* up to 12 s: a command in progress (fps takes up to 10 s) ends first */
     for (t = 0; t < 1200 && !g_idle; t++)
@@ -224,7 +226,14 @@ static void step_aside(void)
         sceKernelDelayThread(1000 * 1000);
         int m = rcNetMod();
         if (m == 0) { uid = 0; continue; }          /* unloaded: wait for it to come back */
-        if (m != uid) { anew = 1; sceKernelDelayThread(2 * 1000 * 1000); break; }
+        if (m != uid) {
+            /* loaded anew; a term call while we wait means it is going away again */
+            int seen = g_terms;
+            sceKernelDelayThread(2 * 1000 * 1000);
+            if (g_terms != seen) { uid = m; continue; }
+            anew = 1;
+            break;
+        }
         if (t >= 20) break;
     }
     log_msg("program's network modules: %s", anew ? "loaded again" : "kept");
@@ -238,15 +247,16 @@ static void step_aside(void)
  */
 static void wait_shared(void)
 {
-    int last = -2;
+    int last = -2, hooked = 0;
     for (;;) {
-        if (g_leaving) { step_aside(); last = -2; continue; }
+        if (g_leaving) { step_aside(); last = -2; hooked = 0; continue; }
+        /* hook before the program connects: it may give up and shut down first */
+        if (!hooked) { install_hooks(); hooked = 1; }
         int st = net_state();
         if (st != last) { log_msg("shared wifi: state %d", st); last = st; }
         if (st == PSP_NET_APCTL_STATE_GOT_IP) {
             read_ip();
             log_msg("shared wifi: up, ip %s", g_ip);
-            install_hooks();
             return;
         }
         sceKernelDelayThread(1000 * 1000);

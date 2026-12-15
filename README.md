@@ -200,6 +200,10 @@ On Windows, build from WSL. `tools/testprx` is a small test module for `pspdb lo
 
 What pspdb adds is all of this over USB or Wi-Fi, in one plugin for current ARK CFW. It works in the XMB, in games and in the HOME menu. The PC tool is a single command meant for scripts. (Not to be confused with PSPDB, a homebrew catalog.)
 
+## AI use
+
+The code was written by AI (Claude) under the author's direction and tested on a real PSP.
+
 ## License
 
 GPL-3.0. See [LICENSE](LICENSE). `plugin/kernel/usb.c` and `usb.h` are adapted from psp-usb-capture, Copyright (c) 2026 AfinaLoves, under the MIT license; its notice is kept in those files.

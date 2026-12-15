@@ -49,7 +49,7 @@ static struct {
     int hbw_reserve_kb;  /* held from start until the network loads */
     int battery_log;     /* s between battery.csv lines, 0 = off */
     char exclude[160];   /* comma-separated parts of EBOOT paths where we stay off */
-} cfg = { 20, 300, PSP_MEMORY_PARTITION_USER, 1, 1, 10, 700, 60, "ARK_01234" };
+} cfg = { 20, 300, PSP_MEMORY_PARTITION_USER, 1, 1, 10, 700, 60, "" };
 static SceUID g_reserve = -1;
 
 /* ------------------------------------------------------------------ */

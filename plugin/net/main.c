@@ -190,9 +190,9 @@ static int shared_up(void)
  * Game or homebrew: when the program shuts the network down (apctl, inet or
  * net term) and maybe unloads the modules, our sockets must be closed and our
  * thread out of that code first: closing them under us froze the PSP. That
- * holds for the program's own network (shared) and for ours, when the program
- * brought its network up later on our connection (ARK's FTP: its init fails,
- * it works on our link, its term ends ours). The kernel part patches the
+ * holds for the program's own network (shared), also the one it brought up
+ * after ours was handed over to it (ARK's FTP, see hk_net_init), and for
+ * ours. The kernel part patches the
  * three term functions to jump here; the program's thread waits until ours
  * lets go, then runs the real function through the trampoline (the 2 moved
  * instructions and a jump back).
@@ -202,49 +202,166 @@ static volatile int g_net_mine; /* our own sceNetInit is in force (no term since
 static volatile int g_net_prog; /* a program's own sceNetInit is in force (no term since) */
 static SceUID g_rc_thid;        /* our server thread (its sceNetInit is not the program's) */
 static volatile int g_terms;    /* term calls seen by the hooks */
+static volatile int g_term_waits;   /* program term calls in progress (let_go .. term_done) */
+static volatile int g_term_running; /* ... of them past let_go: the real term runs */
+static volatile int g_ho_gen;       /* counts the asks: a failure belongs to one */
+static volatile int g_ho_failed;    /* the ask (g_ho_gen) whose hand_over could not shut ours down */
+static volatile int g_handover; /* a program's sceNetInit waits for our network to go down: */
+#define HO_ASKED 1              /* ... asked */
+#define HO_TAKEN 2              /* ... our thread is shutting ours down */
+static SceUID g_ho_sema = -1;
+static int g_hook_ok[4];        /* hook i is on: its trampoline holds the real function */
 
 static void let_go(void)
 {
     int t;
+    if (g_ho_sema >= 0) sceKernelWaitSema(g_ho_sema, 1, NULL);   /* program threads may race here */
+    g_term_waits++;
     g_terms++;
     g_leaving = 1;
-    /* up to 12 s: a command in progress (fps takes up to 10 s) ends first */
-    for (t = 0; t < 1200 && !g_idle; t++)
-        sceKernelDelayThread(10 * 1000);
+    if (g_ho_sema >= 0) sceKernelSignalSema(g_ho_sema, 1);
+    /* up to 12 s: a command in progress (fps takes up to 10 s) ends first;
+     * a hand-over asked or in progress (our own terms) ends first in any case */
+    for (;;) {
+        for (t = 0; (t < 1200 && !g_idle) || g_handover; t++)
+            sceKernelDelayThread(10 * 1000);
+        if (g_ho_sema < 0) break;
+        sceKernelWaitSema(g_ho_sema, 1, NULL);
+        if (!g_handover) { g_term_running++; sceKernelSignalSema(g_ho_sema, 1); break; }
+        sceKernelSignalSema(g_ho_sema, 1);   /* a hand-over was asked meanwhile: it goes first */
+    }
 }
-static int hk_apctl_term(void) { let_go(); return ((int (*)(void))g_tramp[0])(); }
-static int hk_inet_term(void)  { let_go(); return ((int (*)(void))g_tramp[1])(); }
+/* the real term has run: a program's init waiting after a hand-over may go on */
+static int term_done(int r)
+{
+    if (g_ho_sema >= 0) sceKernelWaitSema(g_ho_sema, 1, NULL);
+    g_term_waits--;
+    if (g_term_running > 0) g_term_running--;
+    if (g_ho_sema >= 0) sceKernelSignalSema(g_ho_sema, 1);
+    return r;
+}
+static int hk_apctl_term(void) { let_go(); return term_done(((int (*)(void))g_tramp[0])()); }
+static int hk_inet_term(void)  { let_go(); return term_done(((int (*)(void))g_tramp[1])()); }
 static int hk_net_term(void)
 {
     let_go();
     g_net_mine = 0;
     g_net_prog = 0;
-    return ((int (*)(void))g_tramp[2])();
+    return term_done(((int (*)(void))g_tramp[2])());
 }
 
 /*
  * A second sceNetInit does not fail: it succeeded (0) for a program started
  * on top of our network and reset the stack under our sockets, and the PSP
- * died seconds later. While the network is ours, answer what inet and apctl
- * answer themselves: already initialized. The program then works on our
- * connection (its inet and apctl init say the same).
+ * died seconds later. So a program that brings its network up while ours is
+ * up (ARK's FTP, a game's online mode) gets it handed over: our thread closes
+ * its sockets and shuts our network down (the hand_over below), then the
+ * program's init runs on a clean stack and the network is the program's
+ * (shared) until it terms it; then ours comes up again. Should that not
+ * happen within 15 s, refuse as inet and apctl do themselves: already
+ * initialized. A second program thread that finds a hand-over asked waits
+ * for it (up to 30 s); if that ask was withdrawn, it asks once more.
  */
 #define NET_ERR_ALREADY_INIT 0x80410001
 /*
- * sceNetInit of anyone (the program's or ours): a second init succeeds and
- * resets the stack, so whoever comes second is refused. One at a time.
+ * sceNetInit of anyone (the program's or ours), one at a time: a second init
+ * succeeds and resets the stack, so it never runs over one in force; a
+ * program's waits for the hand-over first, and is refused only if that fails.
  */
 static SceUID g_init_sema = -1;
+
+/* g_handover from -> to, if it is still from: the program's thread and ours both change it */
+static int ho_swap(int from, int to)
+{
+    int ok;
+    sceKernelWaitSema(g_ho_sema, 1, NULL);
+    ok = g_handover == from;
+    if (ok) g_handover = to;
+    sceKernelSignalSema(g_ho_sema, 1);
+    return ok;
+}
+
+static volatile int g_init_pending;  /* handed over: the program's init has not run yet */
+static volatile int g_ho_terms;      /* g_terms when the hand-over was asked */
+
+/* ask for the hand-over, if nobody has: with the term count and the wake-up, in one go */
+static int ho_ask(void)
+{
+    int ok;
+    sceKernelWaitSema(g_ho_sema, 1, NULL);
+    ok = g_handover == 0;
+    if (ok) { g_handover = HO_ASKED; g_ho_terms = g_terms; g_leaving = 1; g_ho_gen++; }
+    sceKernelSignalSema(g_ho_sema, 1);
+    return ok;
+}
+
+/* withdraw the ask, if our thread has not taken it; keep the wake-up if a term came */
+static int ho_cancel(void)
+{
+    int ok;
+    sceKernelWaitSema(g_ho_sema, 1, NULL);
+    ok = g_handover == HO_ASKED;
+    if (ok) {
+        g_handover = 0;
+        if (g_terms == g_ho_terms && !g_term_waits) g_leaving = 0;
+    }
+    sceKernelSignalSema(g_ho_sema, 1);
+    return ok;
+}
+
 static int hk_net_init(int pool, int cprio, int cstack, int iprio, int istack)
 {
-    int ours = sceKernelGetThreadId() == g_rc_thid, r;
+    int ours = sceKernelGetThreadId() == g_rc_thid, r, t, handed = 0, tries = 0, timed_out = 0, quiet, gen;
+again:
+    if (!ours && !timed_out && g_net_mine && g_own_first && g_ho_sema >= 0 && tries++ < 2) {
+        int asked = ho_ask();
+        gen = g_ho_gen;             /* ours, or the one asked already */
+        if (!asked) {
+            /* another thread of the program asked already: wait for that hand-over */
+            for (t = 0; g_handover && t < 3000; t++)
+                sceKernelDelayThread(10 * 1000);
+        } else {
+            log_msg("a program brings its own network up: handing ours over");
+            /* our thread ends a command first (fps takes up to 10 s), then shuts ours down;
+             * once it has begun, wait for it to end (a few seconds) */
+            for (t = 0; g_handover; t++) {
+                if (t >= 1500 && ho_cancel()) {
+                    timed_out = 1;
+                    log_msg("hand over: timed out");
+                    break;
+                }
+                sceKernelDelayThread(10 * 1000);
+            }
+        }
+        if (g_ho_failed == gen) timed_out = 1;   /* that hand-over failed: refused below */
+        handed = !g_net_mine;
+        /* terms the program called before (other threads, held in let_go)
+         * run to their end first, on our stack already shut down, not after
+         * this init; quiet for 100 ms, so a thread's next term call is not
+         * cut off between two */
+        for (t = 0, quiet = 0; handed && quiet < 10 && t < 1200; t++) {
+            quiet = g_term_waits ? 0 : quiet + 1;
+            sceKernelDelayThread(10 * 1000);
+        }
+    }
     if (g_init_sema >= 0) sceKernelWaitSema(g_init_sema, 1, NULL);
+    if (!ours && !timed_out && g_net_mine && g_own_first && g_ho_sema >= 0 && tries < 2) {
+        /* our own init ran meanwhile (we waited for it): hand that one over */
+        if (g_init_sema >= 0) sceKernelSignalSema(g_init_sema, 1);
+        goto again;
+    }
     if (ours ? g_net_prog : g_net_mine) {
-        if (!ours) log_msg("a program's sceNetInit refused: the network is ours");
+        if (!ours) { g_init_pending = 0; log_msg("a program's sceNetInit refused: the network is ours"); }
         r = (int)NET_ERR_ALREADY_INIT;
     } else {
         r = ((int (*)(int, int, int, int, int))g_tramp[3])(pool, cprio, cstack, iprio, istack);
+        if (!ours) g_init_pending = 0;
         if (r == 0) { if (ours) g_net_mine = 1; else g_net_prog = 1; }
+        else if (handed) {
+            /* nothing of the program's is up: wait_shared brings ours up again */
+            g_net_prog = 0;
+            log_msg("the program's sceNetInit failed after the hand over: %08X", r);
+        }
     }
     if (g_init_sema >= 0) sceKernelSignalSema(g_init_sema, 1);
     return r;
@@ -259,8 +376,12 @@ static int install_hooks(void)
     int i, m = rcNetMod(0), ok = 1;
     if (g_hooked && m > 0 && m == done_for) return 1;
     if (g_init_sema < 0) g_init_sema = sceKernelCreateSema("rc_netinit", 0, 1, 1, NULL);
-    for (i = 0; i < 4; i++)
-        if (rcHookNet(i, h[i], g_tramp[i]) == -2) ok = 0;   /* not found: try again */
+    if (g_ho_sema < 0) g_ho_sema = sceKernelCreateSema("rc_handover", 0, 1, 1, NULL);
+    for (i = 0; i < 4; i++) {
+        int r = rcHookNet(i, h[i], g_tramp[i]);
+        g_hook_ok[i] = r == 0 || r == 1;
+        if (r == -2) ok = 0;            /* not found: try again */
+    }
     g_hooked = 1;
     done_for = ok ? m : 0;
     if (ok) g_core = rcNetMod(1);
@@ -285,7 +406,8 @@ static int nap(int ms)
  * modules are loaded anew, or after 20 s when the program keeps them. When
  * the network was ours at start, modules unloaded for 30 s are not coming
  * back: the caller loads them itself (on a network that was the program's
- * from the start they are its business).
+ * from the start they are its business). A hand-over asked meanwhile ends it
+ * within a pass (1-3 s); the caller hands over next.
  */
 static int step_aside(void)
 {
@@ -295,6 +417,7 @@ static int step_aside(void)
     int last;                   /* term calls counted before this pass: a later one means step aside again */
     for (t = 0; ; t++) {
         last = g_terms;
+        if (g_handover == HO_ASKED) break;  /* the program brings its network up: the caller hands ours over */
         sceKernelDelayThread(1000 * 1000);
         int m = rcNetMod(0);
         if (m == 0) {                                /* unloaded: wait for it to come back */
@@ -322,10 +445,11 @@ static int step_aside(void)
         }
         if (t >= 20) break;
     }
-    log_msg("network modules: %s", res == ASIDE_ANEW ? "loaded again" : res == ASIDE_GONE ? "unloaded" : "kept");
+    log_msg("network modules: %s (free %u KB, max %u KB)", res == ASIDE_ANEW ? "loaded again" : res == ASIDE_GONE ? "unloaded" : "kept",
+            (unsigned)(sceKernelTotalFreeMemSize() / 1024), (unsigned)(sceKernelMaxFreeMemSize() / 1024));
     g_idle = 0;                 /* a term from now on waits for us */
     g_leaving = 0;
-    if (g_terms != last) g_leaving = 1;   /* one came while we decided: step aside again */
+    if (g_terms != last || g_handover == HO_ASKED) g_leaving = 1;   /* one came while we decided: step aside again */
     return res;
 }
 
@@ -405,7 +529,8 @@ static void own_restart(int aside)
         if (g_leaving) return;
         if (own_init(0) == 0) {
             g_shared = 0;
-            log_msg("own network: init again");
+            log_msg("own network: init again (free %u KB, max %u KB)",
+                    (unsigned)(sceKernelTotalFreeMemSize() / 1024), (unsigned)(sceKernelMaxFreeMemSize() / 1024));
             return;
         }
         if (net_state() >= 0) { go_shared("the program holds the network now"); return; }
@@ -414,16 +539,77 @@ static void own_restart(int aside)
 }
 
 /*
+ * A program's sceNetInit waits (hk_net_init): our sockets are closed; shut
+ * our network down through the real term functions (not the hooks: those
+ * wait for us), then the network is the program's until it terms it.
+ */
+static void hand_over(void)
+{
+    /* in the order of the hooks (g_tramp 0..2) */
+    static int (*const plain[3])(void) = { sceNetApctlTerm, sceNetInetTerm, sceNetTerm };
+    int i, t, r = 0;
+    /* a program term already running (another thread) ends first: never two
+     * terms of one module at once; new ones wait in let_go (g_handover) */
+    for (t = 0; g_term_running && t < 1000; t++)
+        sceKernelDelayThread(10 * 1000);
+    if (g_net_mine) {
+        sceNetApctlDisconnect();
+        for (t = 0; t < 30 && net_state() > 0; t++)
+            sceKernelDelayThread(100 * 1000);
+        for (i = 0; i < 3; i++) {
+            r = g_hook_ok[i] ? ((int (*)(void))g_tramp[i])() : plain[i]();
+            if (i == 2 && r < 0) {
+                sceKernelDelayThread(500 * 1000);
+                r = g_hook_ok[i] ? ((int (*)(void))g_tramp[i])() : plain[i]();
+            }
+            log_msg("hand over: term %d %08X", i, r);
+        }
+    }
+    if (r < 0) {
+        /* sceNet still up: the program's init would reset it. Refuse it, as
+         * before; ours comes up again after a step aside (own_restart) */
+        log_msg("hand over: failed, the program is refused");
+        sceKernelWaitSema(g_ho_sema, 1, NULL);
+        g_ho_failed = g_ho_gen;
+        g_leaving = 1;
+        g_handover = 0;
+        sceKernelSignalSema(g_ho_sema, 1);
+        return;
+    }
+    log_msg("hand over: free %u KB, max %u KB", (unsigned)(sceKernelTotalFreeMemSize() / 1024),
+            (unsigned)(sceKernelMaxFreeMemSize() / 1024));
+    go_shared("network handed over to the program");
+    g_init_pending = 1;
+    /* a term since the ask, or one still waiting (let_go): step aside for it */
+    sceKernelWaitSema(g_ho_sema, 1, NULL);
+    g_leaving = g_terms != g_ho_terms || g_term_waits;
+    g_handover = 0;             /* the program's init goes on (after g_net_mine = 0) */
+    sceKernelSignalSema(g_ho_sema, 1);
+}
+
+/*
  * Shared network: the program brings Wi-Fi up and down itself. Wait for its
  * access point connection; touch nothing (no init, connect or disconnect).
  */
 static void wait_shared(void)
 {
-    int last = -2, hooked = 0, hook_tries = 0;
+    int last = -2, hooked = 0, hook_tries = 0, pending = 0;
     for (;;) {
         if (g_leaving) {
             if (g_own_first) return;    /* the caller steps aside and inits ours again */
             step_aside(); last = -2; hooked = hook_tries = 0; continue;
+        }
+        if (g_own_first && g_init_pending && ++pending >= 10) {
+            /* handed over, but the program's init never came (its thread gone): ours again */
+            log_msg("hand over: the program's init never came");
+            g_init_pending = 0;
+            g_net_prog = 0;
+        }
+        if (!g_init_pending) pending = 0;
+        if (g_own_first && !g_net_prog) {
+            /* handed over, and the program's init failed: nothing to wait for, ours again */
+            g_leaving = 1;
+            return;
         }
         if (g_own_first && rcNetMod(0) == 0 && rcNetMod(1) == 0) {
             /* the program unloaded its modules without a term: step aside, then ours again
@@ -947,16 +1133,18 @@ static int server_thread(SceSize args, void *argp)
         /* "already initialized" if the XMB brought the network up */
         own_init(1);
         /*
-         * A program may bring its network up later on our connection (ARK's
-         * FTP) and shut it down under our sockets: hook its term calls here
-         * too. Not in the XMB: there the system's network is left as it was.
+         * A program may bring its network up later (ARK's FTP): hook its init
+         * (hand-over) and term calls here too. Not in the XMB: there the
+         * system's network is left as it was.
          */
         if (g_in_game) { install_hooks(); g_own_first = 1; }
     }
 
     for (;;) {
         if (g_leaving) {
+            if (g_handover && ho_swap(HO_ASKED, HO_TAKEN)) { hand_over(); continue; }
             int aside = step_aside();
+            if (g_handover == HO_ASKED) continue;   /* g_leaving stays set: hand over next */
             if (g_own_first) own_restart(aside);
             continue;
         }

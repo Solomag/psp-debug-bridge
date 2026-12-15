@@ -1076,8 +1076,8 @@ static int battery_thread(SceSize args, void *argp)
 
 /*
  * Game or homebrew: a program may shut the network down and unload the
- * network modules at any time, its own (shared) or the one it uses on our
- * connection (own). Closing them under our open sockets (and
+ * network modules at any time, its own (shared) or the one it brought up after
+ * ours was handed over to it (own at start). Closing them under our open sockets (and
  * unloading code our thread is waiting in) froze the PSP. So the network
  * module hooks the program's term calls: the hook (in remotectrl_net.prx)
  * makes our thread close its sockets and step out first, then goes on to
@@ -1098,6 +1098,8 @@ static int is_branch(u32 i)
     if (op == 16 || op == 17 || op == 18) return ((i >> 21) & 0x1F) == 8;   /* bc0/bc1/bc2 */
     return op == 1 || (op >= 2 && op <= 7) || (op >= 20 && op <= 23);
 }
+
+static u32 s_init_jh;                   /* the jump to the net module's sceNetInit hook, once placed */
 
 /*
  * Patch function `which` of s_net_fn to jump to `hook`; tramp (4 words, in
@@ -1136,6 +1138,8 @@ int rcHookNet(int which, void *hook, u32 *tramp)
             ret = 0;
         }
     }
+    if (which == 3 && (ret == 0 || ret == 1))
+        s_init_jh = 0x08000000 | ((h >> 2) & 0x03FFFFFF);
     log_msg("net hook %d at %X: %d", which, f, ret);
     pspSdkSetK1(k1);
     return ret;
@@ -1268,8 +1272,17 @@ static int load_and_start(const char *path, int pid, int argl, const void *args)
         return m;
     int st;
     int r = sceKernelStartModule(m, argl, (void *)args, &st, NULL);
-    return r < 0 ? r : m;
+    if (r < 0) { sceKernelUnloadModule(m); return r; }
+    return m;
 }
+
+static const struct { const char *path, *name; } mods[] = {
+    { "flash0:/kd/ifhandle.prx",        "sceNet_Service" },        /* ifhandle's module name */
+    { "flash0:/kd/pspnet.prx",          "sceNet_Library" },
+    { "flash0:/kd/pspnet_inet.prx",     "sceNetInet_Library" },
+    { "flash0:/kd/pspnet_apctl.prx",    "sceNetApctl_Library" },
+};
+static SceUID s_sys_uid[4];             /* the ones we loaded (uid), see sys_net_ours */
 
 /*
  * System network modules: skip the ones already loaded (games with
@@ -1282,12 +1295,6 @@ static int load_and_start(const char *path, int pid, int argl, const void *args)
  */
 static int load_sys_net(int quiet)
 {
-    static const struct { const char *path, *name; } mods[] = {
-        { "flash0:/kd/ifhandle.prx",        "sceNetIfhandle_Service" },
-        { "flash0:/kd/pspnet.prx",          "sceNet_Library" },
-        { "flash0:/kd/pspnet_inet.prx",     "sceNetInet_Library" },
-        { "flash0:/kd/pspnet_apctl.prx",    "sceNetApctl_Library" },
-    };
     unsigned int i;
     int loaded = 0, err = 0;
     unsigned int known = 0, j;          /* present at entry, or loaded by us */
@@ -1308,16 +1315,133 @@ static int load_sys_net(int quiet)
         }
         if (!quiet) log_msg("load %s ...", mods[i].path);
         int r = load_and_start(mods[i].path, 0, 0, NULL);
-        /* loaded under another name (ifhandle after a program's term): go on */
+        /* the program loaded it between the check and the load: go on */
         if (r == (int)0x80020139 && quiet) continue;
         log_msg("  %s -> %X, p2 max free %d KB", quiet ? mods[i].path : "", r,
                 (int)sceKernelPartitionMaxFreeMemSize(PSP_MEMORY_PARTITION_USER) / 1024);
         if (r == (int)0x80020139) continue;
         if (r < 0) { if (!err) err = r; continue; }   /* go on with the rest, as before 1.6 */
+        s_sys_uid[i] = r;
         known |= 1u << i;
         loaded++;
     }
     return loaded ? loaded : err;
+}
+
+/*
+ * Own network in a game or homebrew, and a program that brings its network
+ * up later (ARK's FTP): it loads the network modules through the utility
+ * library, which fails with 0x80020139 because we loaded them already, and
+ * the program gives up. When the modules in question are the ones we loaded,
+ * answer 0 instead: they are there, the same code. Its sceNetInit then hands
+ * the network over (see remotectrl_net.prx). The inet group also has the
+ * resolver, which we never load: load it here. The matching unload answers 0
+ * and keeps our modules (the resolver goes): we bring our network up on them
+ * again afterwards.
+ */
+static int (*o_util_load)(int), (*o_util_unload)(int);
+static int (*o_util_load_net)(int), (*o_util_unload_net)(int);
+static int s_util_on;                   /* game or homebrew with our network */
+static volatile int s_util_faked;       /* groups answered 0: 1 common, 2 inet */
+static SceUID s_resolver = -1;          /* loaded for a program's inet group */
+
+/* 1 = common (ifhandle, pspnet), 2 = inet (inet, apctl, resolver), 0 = other */
+static int net_group(int id, int old)
+{
+    if (old) return id == 1 ? 1 : id == 3 ? 2 : 0;     /* PSP_NET_MODULE_COMMON, _INET */
+    return id == 0x100 ? 1 : id == 0x102 ? 2 : 0;      /* PSP_MODULE_NET_COMMON, _INET */
+}
+
+/*
+ * The group is ours: its main module (pspnet, pspnet_inet) is the one we
+ * loaded, and the other one (ifhandle, apctl) is there too, or the program
+ * would miss its imports.
+ */
+static int sys_net_ours(int g)
+{
+    int i = g == 1 ? 1 : 2, other = g == 1 ? 0 : 3;
+    SceModule *m = (SceModule *)sceKernelFindModuleByName(mods[i].name);
+    return m && s_sys_uid[i] > 0 && m->modid == s_sys_uid[i] &&
+           sceKernelFindModuleByName(mods[other].name);
+}
+
+/*
+ * The program's sceNetInit must reach the hand-over: answer 0 only while the
+ * net module's hook is on it (patched to jump there). Before that (the net
+ * module starting), or where it could not be placed, the program's init would
+ * run over ours: let it fail as before.
+ */
+static int net_init_hooked(void)
+{
+    u32 f = sctrlHENFindFunction(s_net_fn[3].mod, s_net_fn[3].lib, s_net_fn[3].nid);
+    return f && s_init_jh && user_range_ok((void *)f, 4) && _lw(f) == s_init_jh;   /* our j, not another plugin's */
+}
+
+static int util_load_any(int id, int old)
+{
+    int g = net_group(id, old), r;
+    if (g && s_util_on) {
+        /*
+         * Ours are there: answer without the real call. The utility's own
+         * load fails then (0x80020139) and keeps ~140 KB of the program's
+         * memory each time (measured: ARK's FTP ran out after 7 starts).
+         */
+        int k1 = pspSdkSetK1(0), ok = sys_net_ours(g) && net_init_hooked();
+        if (ok && g == 2 && s_resolver < 0 && !sceKernelFindModuleByName("sceNetResolver_Library")) {
+            SceUID m = load_and_start("flash0:/kd/pspnet_resolver.prx", 0, 0, NULL);
+            if (m >= 0) s_resolver = m;
+            else { ok = 0; log_msg("program loads net modules %X: resolver %X, refused", id, m); }
+        }
+        if (ok) {
+            s_util_faked |= g;
+            log_msg("program loads net modules %X: ours are there, answered 0 (resolver %X)", id,
+                    g == 2 ? s_resolver : 0);
+        }
+        pspSdkSetK1(k1);
+        if (ok) return 0;
+    }
+    r = old ? o_util_load_net(id) : o_util_load(id);
+    if (r == 0 && g) s_util_faked &= ~g;           /* loaded for real: its unload is real too */
+    return r;
+}
+
+static int util_unload_any(int id, int old)
+{
+    int g = net_group(id, old);
+    int k1 = pspSdkSetK1(0);
+    int fake = g && (s_util_faked & g) && sys_net_ours(g);
+    if (g && (s_util_faked & g)) {
+        /* answered 0 at load: what we loaded for it goes either way */
+        s_util_faked &= ~g;
+        if (g == 2 && s_resolver >= 0) {
+            int st;
+            sceKernelStopModule(s_resolver, 0, NULL, &st, NULL);
+            sceKernelUnloadModule(s_resolver);
+            s_resolver = -1;
+        }
+    }
+    pspSdkSetK1(k1);
+    if (!fake)
+        return old ? o_util_unload_net(id) : o_util_unload(id);
+    k1 = pspSdkSetK1(0);
+    log_msg("program unloads net modules %X: ours stay, answered 0", id);
+    pspSdkSetK1(k1);
+    return 0;
+}
+
+static int h_util_load(int id)       { return util_load_any(id, 0); }
+static int h_util_unload(int id)     { return util_unload_any(id, 0); }
+static int h_util_load_net(int id)   { return util_load_any(id, 1); }
+static int h_util_unload_net(int id) { return util_unload_any(id, 1); }
+
+static void install_util_hooks(void)
+{
+    int n = hook_in("sceUtility_Driver", "sceUtility", 0x2A2B3DE0, h_util_load, (void **)&o_util_load)
+          + hook_in("sceUtility_Driver", "sceUtility", 0xE49BFE92, h_util_unload, (void **)&o_util_unload)
+          + hook_in("sceUtility_Driver", "sceUtility", 0x1579A159, h_util_load_net, (void **)&o_util_load_net)
+          + hook_in("sceUtility_Driver", "sceUtility", 0x64D50C56, h_util_unload_net, (void **)&o_util_unload_net);
+    g_hooks -= n;               /* g_hooks counts the controller hooks (ping, info) */
+    log_msg("utility hooks %d", n);
 }
 
 /*
@@ -1436,6 +1560,7 @@ static int init_thread(SceSize args, void *argp)
     }
 
     load_sys_net(0);
+    if (!xmb && !(app_net & 1)) { install_util_hooks(); s_util_on = 1; }   /* our network (own mode) */
 
     char path[MAX_PATH_LEN + 32], arg[MAX_PATH_LEN + 48];
     strcpy(path, g_dir);

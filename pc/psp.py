@@ -784,13 +784,26 @@ def make_parser() -> argparse.ArgumentParser:
     return ap
 
 
+def strip_comment(line: str) -> str:
+    """cut a # comment: one at the line start or after a space, outside quotes (x#y and "a #b" stay)"""
+    quote = ""
+    for i, c in enumerate(line):
+        if quote:
+            if c == quote:
+                quote = ""
+        elif c in "'\"":
+            quote = c
+        elif c == "#" and (i == 0 or line[i - 1].isspace()):
+            return line[:i]
+    return line
+
+
 def script_lines(text: str) -> list[tuple[int, list[str]]]:
     """(line number, words) of the commands in a script; quotes group words, # starts a comment"""
     import shlex
     out = []
-    import re
     for no, line in enumerate(text.splitlines(), 1):
-        line = re.sub(r"(^|\s)#.*", "", line)   # a comment starts a line or follows a space
+        line = strip_comment(line)
         lex = shlex.shlex(line, posix=True)
         lex.whitespace_split = True
         lex.escape = ""          # keep Windows paths (C:\x) as they are
@@ -1025,6 +1038,11 @@ def wait_cmd(p: "Psp", limit: float) -> None:
     t = time.monotonic()
     while True:
         try:
+            if not p.ip:                       # no address known yet: look on the LAN
+                hits = discover(1.0)
+                if not hits:
+                    raise OSError("not found")
+                p.ip = hits[0][0]
             socket.create_connection((p.ip, TCP_PORT), timeout=1).close()
             break
         except OSError:

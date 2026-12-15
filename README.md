@@ -1,89 +1,128 @@
-# RemoteControl for PSP
+# PSP Debug Bridge (pspdb)
 
-Control a PSP over Wi-Fi from a PC, roughly like `adb` for Android. You get screenshots, button input, live view, file transfer, launching games and homebrew, reboot or power off, battery stats, and a list of loaded modules and threads.
+Control a PSP from a PC over USB or Wi-Fi, roughly like `adb` for Android. You get screenshots, button input, live view, file transfer, launching games and homebrew, reboot or power off, battery stats, and a list of loaded modules and threads. Over USB the Memory Stick can also be switched to a USB drive on the PC and back with one command.
 
 It is made for setting up, testing and automating a PSP remotely, for example by a script or an AI agent. It is not meant for playing over the network.
 
 Tested on a PSP 2000/3000 running 6.61 with ARK-5 (5.3.0) and cIPL, in the XMB, in UMD/ISO games and in homebrew.
 
+Up to version 1.6 this project was called RemoteControl. To update from it, see [Updating from RemoteControl 1.x](#updating-from-remotecontrol-1x).
+
 *По-русски — ниже.*
 
 ## What it does
 
-| adb | psp |
+| adb | pspdb |
 |---|---|
-| `adb devices` | `psp ping`, `psp find` |
-| `adb push / pull` | `psp put / get` (files or whole folders, verified after writing) |
-| `adb shell ls / rm / mkdir` | `psp ls / rm / mkdir` |
-| `adb exec-out screencap` | `psp shot` (XMB, games, HOME menu, save dialogs) |
-| `scrcpy` | `psp view` (live picture in a window; keys pressed in the window go to the PSP) |
-| `adb shell input` | `psp press / hold / stick / home` |
-| `adb shell am start` | `psp run` (ISO/CSO or EBOOT.PBP) |
-| `am force-stop` | `psp exit` (quit the game to the XMB) |
-| `adb reboot` | `psp reboot xmb / cold / off` |
-| `dumpsys battery` | `psp info`, `psp battery` (the plugin logs the battery every minute) |
-| `logcat` | `psp log` |
-| `ps` | `psp ps` (modules and threads) |
-| — | `psp load x.prx [stop]` (load or unload a module without a reboot) |
-| — | `psp screen off/on` (backlight off with Wi-Fi kept on; the PSP has no wake-on-LAN) |
-| — | `psp plugins / settings` (switch ARK plugins and settings on or off) |
-| — | `psp fps` (frame rate of the game or the XMB) |
-| — | `psp script file.txt` (run psp commands from a file, stop at the first error) |
+| `adb devices` | `pspdb ping`, `pspdb find` |
+| `adb push / pull` | `pspdb put / get` (files or whole folders, verified after writing) |
+| `adb shell ls / rm / mkdir` | `pspdb ls / rm / mkdir` |
+| `adb exec-out screencap` | `pspdb shot` (XMB, games, HOME menu, save dialogs) |
+| `scrcpy` | `pspdb view` (live picture in a window; keys pressed in the window go to the PSP) |
+| `adb shell input` | `pspdb press / hold / stick / home` |
+| `adb shell am start` | `pspdb run` (ISO/CSO or EBOOT.PBP) |
+| `am force-stop` | `pspdb exit` (quit the game to the XMB) |
+| `adb reboot` | `pspdb reboot xmb / cold / off` |
+| `dumpsys battery` | `pspdb info`, `pspdb battery` (the plugin logs the battery every minute) |
+| `logcat` | `pspdb log` |
+| `ps` | `pspdb ps` (modules and threads) |
+| `adb usb` / `adb tcpip` | `pspdb --usb ...` / `pspdb --wifi ...` (default: USB when the cable is in) |
+| — | `pspdb usb storage` / `pspdb usb back` (Memory Stick as a USB drive on the PC, and back) |
+| — | `pspdb load x.prx [stop]` (load or unload a module without a reboot) |
+| — | `pspdb screen off/on` (backlight off with the links kept up; the PSP has no wake-on-LAN) |
+| — | `pspdb plugins / settings` (switch ARK plugins and settings on or off) |
+| — | `pspdb fps` (frame rate of the game or the XMB) |
+| — | `pspdb script file.txt` (run pspdb commands from a file, stop at the first error) |
 
-`psp` here means `python pc/psp.py` (or the `pc/psp` / `pc/psp.cmd` wrappers; put `pc/` on PATH to type just `psp`). Run `psp --help` for the full list.
+`pspdb` here means `python pc/pspdb.py` (or the `pc/pspdb` / `pc/pspdb.cmd` wrappers; put `pc/` on PATH to type just `pspdb`). Run `pspdb --help` for the full list.
 
 ## How it works
 
 The plugin has two parts:
 
-- `remotectrl.prx` is a kernel plugin that ARK loads in the XMB, in games and in homebrew. It hooks the controller driver (`sceCtrl`), so buttons sent from the PC reach games, the XMB and the HOME menu. It reads the frame on top of the screen, and it exports a small syscall library to the network part.
-- `remotectrl_net.prx` is a user module. It connects to a saved Wi-Fi profile and serves one PC client on TCP port 5560. Screenshots are zlib-compressed. The PSP also answers a UDP `RCFIND` broadcast on port 5561.
+- `pspdb.prx` is a kernel plugin that ARK loads in the XMB, in games and in homebrew. It hooks the controller driver (`sceCtrl`), so buttons sent from the PC reach games, the XMB and the HOME menu. It reads the frame on top of the screen. It is also a USB device of its own (vendor 054C, product 01CE, one bulk endpoint each way) and serves the PC over the cable itself.
+- `pspdb_net.prx` is a user module for Wi-Fi. It connects to a saved Wi-Fi profile and serves one PC client on TCP port 5560. The PSP also answers a UDP `RCFIND` broadcast on port 5561. It uses a small syscall library that the kernel part exports.
 
-In games, the network starts after a delay (`game_delay`), and only if enough memory is free (`min_memory_kb`). The TCP buffers are kept small so they fit into a game's small network memory pool. For homebrew, a small memory reserve is held at start and handed to the network later.
+Both links speak the same protocol and run the same command code. One PC client per link; the two links can be used at the same time, but the PSP runs one command at a time (the other link gets "busy" and the PC tool says so).
 
-Some programs bring up Wi-Fi themselves: web browsers, FTP servers, online games. If a game or homebrew has loaded the Wi-Fi (access point) library itself by the time the plugin starts, the plugin does not connect at all. It waits until the program has connected to an access point, then opens its own ports on that connection. It never initializes, connects or disconnects the program's network. `psp ping` then shows `net=shared`. When the program shuts its network down, the plugin lets go first: it hooks the program's term calls (`sceNetApctlTerm`, `sceNetInetTerm`, `sceNetTerm`), closes its sockets and stays out until the program brings the network up again. Without that, a program unloading its network modules under the plugin froze the PSP. Ad-hoc play is not supported; a game that only loads the ad-hoc library gets the plugin's own Wi-Fi as usual. The flip side: a program that loads the Wi-Fi library but never connects (an online mode you do not open) leaves the plugin without network until the program connects. Tested with a test program that brings Wi-Fi up and down (`tools/netcycle`) and with ARK's FTP server; browsers and online games were not tested.
+**USB.** In a game or homebrew, when the PSP is plugged into a PC that has the pspdb driver by the time the network would start (`game_delay`), the plugin skips Wi-Fi altogether (`usb_skips_wifi=1`). The game keeps its memory (the network modules take about 300 KB), and nothing changes in the game's own network. Unplugging later does not bring Wi-Fi up; start the game again for that. In the XMB both links are up.
 
-The other way round works too (1.6). If the plugin brought its own Wi-Fi up first and a homebrew or game starts its network later (ARK's FTP server started from the launcher, a game's online mode), the plugin hands the network over. The program's request to load the network modules (`sceUtilityLoadModule`) is answered "loaded": the plugin's modules are already there, and the utility library would refuse to load them again. When the program initializes the network (`sceNetInit`), the plugin first closes its sockets and shuts its own Wi-Fi down, then the program connects itself and the plugin uses that connection (`net=shared`). The two never overlap: a second init does not fail on the PSP, it resets the network stack, and with the plugin's sockets open that switched the PSP off. When the program shuts the network down, the plugin closes its sockets first, as above, then brings its own Wi-Fi up again (and loads the network modules again if the program unloaded them). Tested with ARK's FTP server (started, used and stopped three times in a row, the plugin answering all the while) and with `tools/netcycle` started later than the plugin (folders `NETLATE` and `NETQUICK`, see the comment in its `main.c`); online and ad-hoc modes of games were not tested. Updating from 1.5 or earlier: `exclude` is empty by default now; if your `remotectrl.ini` still has `exclude=ARK_01234`, clear that line or ARK's launcher keeps running without the plugin.
+**Memory Stick as a USB drive.** `pspdb usb storage` (XMB only, cable in) switches the PSP's USB to the system's own mass storage mode: the Memory Stick shows up on the PC as a drive. The debug link over USB is off meanwhile, and the plugin stops writing to the Memory Stick and refuses file commands from Wi-Fi, so the PC and the PSP never write to it at the same time. To return, eject the drive on the PC, then run `pspdb usb back` (it goes over Wi-Fi) or just unplug the cable. Do not use the XMB's own "USB Connection" while the plugin's USB is on; use `pspdb usb storage` instead.
 
-`psp fps` looks at the frame buffer once per vertical blank (about 60 times a second) and counts how often it changes. A program that flips two buffers shows its real frame rate, up to 60. A still screen, or a program that draws into the shown buffer without flipping, shows 0.
+**Wi-Fi in games.** The network starts after a delay (`game_delay`), and only if enough memory is free (`min_memory_kb`). The TCP buffers are kept small so they fit into a game's small network memory pool. For homebrew, a small memory reserve is held at start and handed to the network later.
+
+Some programs bring up Wi-Fi themselves: web browsers, FTP servers, online games. If a game or homebrew has loaded the Wi-Fi (access point) library itself by the time the plugin starts, the plugin does not connect at all. It waits until the program has connected to an access point, then opens its own ports on that connection. It never initializes, connects or disconnects the program's network. `pspdb ping` then shows `net=shared`. When the program shuts its network down, the plugin lets go first: it hooks the program's term calls (`sceNetApctlTerm`, `sceNetInetTerm`, `sceNetTerm`), closes its sockets and stays out until the program brings the network up again. Without that, a program unloading its network modules under the plugin froze the PSP. Ad-hoc play is not supported; a game that only loads the ad-hoc library gets the plugin's own Wi-Fi as usual. The flip side: a program that loads the Wi-Fi library but never connects (an online mode you do not open) leaves the plugin without network until the program connects. Tested with a test program that brings Wi-Fi up and down (`tools/netcycle`) and with ARK's FTP server; browsers and online games were not tested.
+
+The other way round works too. If the plugin brought its own Wi-Fi up first and a homebrew or game starts its network later (ARK's FTP server started from the launcher, a game's online mode), the plugin hands the network over. The program's request to load the network modules (`sceUtilityLoadModule`) is answered "loaded": the plugin's modules are already there, and the utility library would refuse to load them again. When the program initializes the network (`sceNetInit`), the plugin first closes its sockets and shuts its own Wi-Fi down, then the program connects itself and the plugin uses that connection (`net=shared`). The two never overlap: a second init does not fail on the PSP, it resets the network stack, and with the plugin's sockets open that switched the PSP off. When the program shuts the network down, the plugin closes its sockets first, as above, then brings its own Wi-Fi up again (and loads the network modules again if the program unloaded them). Tested with ARK's FTP server (started, used and stopped three times in a row, the plugin answering all the while) and with `tools/netcycle` started later than the plugin (folders `NETLATE` and `NETQUICK`, see the comment in its `main.c`); online and ad-hoc modes of games were not tested.
+
+`pspdb fps` looks at the frame buffer once per vertical blank (about 60 times a second) and counts how often it changes. A program that flips two buffers shows its real frame rate, up to 60. A still screen, or a program that draws into the shown buffer without flipping, shows 0.
 
 ## Install
 
-1. Get `RemoteControl-<version>.zip` from [Releases](../../releases), or build it yourself (see below).
-2. Copy the `SEPLUGINS/RemoteControl/` folder to `ms0:/SEPLUGINS/RemoteControl/` on the Memory Stick.
+1. Get `pspdb-<version>.zip` from [Releases](../../releases), or build it yourself (see below).
+2. Copy the `SEPLUGINS/pspdb/` folder to `ms0:/SEPLUGINS/pspdb/` on the Memory Stick.
 3. Add these lines to `ms0:/SEPLUGINS/PLUGINS.TXT`:
    ```
-   vsh, ms0:/SEPLUGINS/RemoteControl/remotectrl.prx, on
-   umd, ms0:/SEPLUGINS/RemoteControl/remotectrl.prx, on
-   homebrew, ms0:/SEPLUGINS/RemoteControl/remotectrl.prx, on
+   vsh, ms0:/SEPLUGINS/pspdb/pspdb.prx, on
+   umd, ms0:/SEPLUGINS/pspdb/pspdb.prx, on
+   homebrew, ms0:/SEPLUGINS/pspdb/pspdb.prx, on
    ```
-4. In `remotectrl.ini`, set `ssid=` to your Wi-Fi network. The network must already be saved on the PSP in Settings → Network Settings. If you leave `ssid=` empty, the first saved connection is used.
-5. On the PSP, turn the WLAN switch on and turn auto-sleep off; otherwise Wi-Fi goes down.
-6. Reboot into the XMB. The plugin answers after about 20 seconds.
+4. For Wi-Fi: in `pspdb.ini`, set `ssid=` to your Wi-Fi network. The network must already be saved on the PSP in Settings → Network Settings. If you leave `ssid=` empty, the first saved connection is used. On the PSP, turn the WLAN switch on and turn auto-sleep off; otherwise Wi-Fi goes down.
+5. Reboot into the XMB. The plugin answers after about 20 seconds.
+6. For USB, see [USB setup](#usb-setup).
 
 **If the PSP does not boot,** hold R while powering on to open ARK's recovery menu, then turn the plugin off there.
 
-The plugin writes its log to `ms0:/SEPLUGINS/RemoteControl/remotectrl.log`. The lines are marked `[k]` for the kernel part and `[n]` for the network part.
+The plugin writes its log to `ms0:/SEPLUGINS/pspdb/pspdb.log`. The lines are marked `[k]` for the kernel part and `[n]` for the network part.
+
+### Updating from RemoteControl 1.x
+
+The plugin, its folder and its settings file have new names.
+
+1. Copy `SEPLUGINS/pspdb/` to the Memory Stick as above.
+2. Copy your settings from `ms0:/SEPLUGINS/RemoteControl/remotectrl.ini` into `ms0:/SEPLUGINS/pspdb/pspdb.ini` (at least `ssid=`). The new file has two more keys, `usb` and `usb_skips_wifi`. If you want the battery log to go on in one file, copy `battery.csv` over too.
+3. In `PLUGINS.TXT`, replace the three `ms0:/SEPLUGINS/RemoteControl/remotectrl.prx` lines with the three `ms0:/SEPLUGINS/pspdb/pspdb.prx` lines above (or set the old ones to `off`). Never leave both on: two copies would fight over the buttons and the network.
+4. Reboot, check `pspdb ping`, then delete the old `RemoteControl` folder.
+
+`pc/psp.py` is now `pc/pspdb.py`; the remembered address is read from the old `pc/psp.json` until `pc/pspdb.json` exists.
+
+## USB setup
+
+The PC side talks to the PSP through libusb.
+
+1. `pip install pyusb libusb-package` (the second one brings the libusb DLL on Windows; on Linux and macOS the system libusb works too).
+2. Plug the PSP into the PC while the XMB is on screen. Do not open "USB Connection" in the XMB.
+3. **Windows:** install the WinUSB driver once with [Zadig](https://zadig.akeo.ie): Options → List All Devices, pick the device whose USB ID is `054C 01CE` (it has no name of its own), driver **WinUSB**, Install Driver. Without it the PC tool says "cannot be opened" and falls back to Wi-Fi. **Linux:** allow access to `054C:01CE`, for example with a udev rule (`SUBSYSTEM=="usb", ATTR{idVendor}=="054c", ATTR{idProduct}=="01ce", MODE="0666"`).
+4. `pspdb ping` should show `link=usb`.
+
+If Windows keeps connecting and dropping the PSP (the connect sound every few seconds, Zadig shows "Unknown USB device" or the device keeps vanishing), the port does not hold the PSP's link. The PSP's own "USB Connection" mode drops the same way there. Try another port; on some PCs a USB hub helps where the PC's own ports do not.
+
+Mass storage mode uses the system's own USB ID, so it needs no extra driver. The XMB's own "USB Connection" works too: the debug link steps aside while it is on and comes back after.
 
 ## PC tool
 
-The PC tool needs Python 3.10 or newer, and only the standard library (Tk for `psp view`).
+The PC tool needs Python 3.10 or newer. Wi-Fi needs only the standard library (Tk for `pspdb view`); USB needs pyusb and libusb-package.
 
 ```
-python pc/psp.py --ip 192.168.0.50 ping     # the address is remembered after the first connection
-python pc/psp.py shot                       # -> shots/latest.png
-python pc/psp.py press x
-python pc/psp.py view
+python pc/pspdb.py ping                         # USB if the cable is in, else Wi-Fi
+python pc/pspdb.py --ip 192.168.0.50 ping       # Wi-Fi; the address is remembered
+python pc/pspdb.py shot                         # -> shots/latest.png
+python pc/pspdb.py press x
+python pc/pspdb.py view
+python pc/pspdb.py usb storage                  # Memory Stick -> drive on the PC
+python pc/pspdb.py usb back
 ```
 
-`pc/psp.cmd` (Windows) and `pc/psp` (Linux/macOS) are short wrappers.
+`pc/pspdb.cmd` (Windows) and `pc/pspdb` (Linux/macOS) are short wrappers.
 
-The address comes from `--ip`, then the `PSP_IP` variable, then the last known address, then UDP discovery. On Windows, the firewall often drops the reply to a broadcast, so give the address once with `--ip`. A DHCP reservation for the PSP in your router keeps that address stable.
+The link: `--usb` uses only USB, `--wifi` only Wi-Fi; without either, USB is used when the PSP is on the cable and Wi-Fi otherwise (`--ip` alone means Wi-Fi). The Wi-Fi address comes from `--ip`, then the `PSP_IP` variable, then the last known address, then UDP discovery. On Windows, the firewall often drops the reply to a broadcast, so give the address once with `--ip`. A DHCP reservation for the PSP in your router keeps that address stable.
 
-Settings in `remotectrl.ini`:
+Settings in `pspdb.ini`:
 
 | Key | Meaning |
 |---|---|
+| `usb` | 1: the plugin is a USB device (the debug link and `pspdb usb storage`); 0: Wi-Fi only |
+| `usb_skips_wifi` | 1: in a game or homebrew, no Wi-Fi when a PC is on USB |
 | `ssid`, `wifi` | which saved Wi-Fi connection to use |
 | `games`, `game_delay`, `min_memory_kb`, `partition` | network in games |
 | `homebrew`, `homebrew_delay`, `homebrew_reserve_kb`, `exclude` | network in homebrew |
@@ -94,9 +133,9 @@ The PC tool always uses TCP 5560 and UDP 5561, so leave `port` at 5560.
 
 ## Example: testing a plugin
 
-Each round of testing your own plugin is the same steps: copy the new build, turn it on, reboot, start a game, wait, press buttons, take a screenshot, then turn the plugin off again so the PSP is clean for the next round. Put those steps in a file and run it with `psp script`. A person can run it after every build, and so can a CI job or an AI agent.
+Each round of testing your own plugin is the same steps: copy the new build, turn it on, reboot, start a game, wait, press buttons, take a screenshot, then turn the plugin off again so the PSP is clean for the next round. Put those steps in a file and run it with `pspdb script`. A person can run it after every build, and so can a CI job or an AI agent.
 
-Before the first run, add a line for your plugin to `PLUGINS.TXT` once (for example `game, ms0:/SEPLUGINS/myplugin.prx, off`). `psp plugins on/off` only switches lines that are already there.
+Before the first run, add a line for your plugin to `PLUGINS.TXT` once (for example `game, ms0:/SEPLUGINS/myplugin.prx, off`). `pspdb plugins on/off` only switches lines that are already there.
 
 `test_myplugin.txt`:
 
@@ -124,52 +163,52 @@ wait 120
 ```
 
 ```
-python pc/psp.py script test_myplugin.txt
+python pc/pspdb.py script test_myplugin.txt
 ```
 
-Each line is one `psp` command without the `psp`. Text after `#` is a comment. `sleep N` pauses for N seconds. The script stops at the first command that fails and exits with code 1, so a CI job sees the failure. A line can carry its own `--ms`, for example `press x --ms 100`. The address comes from `psp --ip ... script`. Then look at the screenshot and the log, or let the agent look at them, and fix the plugin for the next round.
+Each line is one `pspdb` command without the `pspdb`. Text after `#` is a comment. `sleep N` pauses for N seconds. The script stops at the first command that fails and exits with code 1, so a CI job sees the failure. A line can carry its own `--ms`, for example `press x --ms 100`. The link and address come from `pspdb --usb/--wifi/--ip ... script`. Then look at the screenshot and the log, or let the agent look at them, and fix the plugin for the next round.
 
 ## Build
 
 You need [PSPDEV](https://pspdev.github.io); built with release v20261203, whose SDK has the ARK `systemctrl` headers and libraries.
 
 ```
-PSPDEV=/path/to/pspdev ./build.sh          # -> dist/SEPLUGINS/RemoteControl/
+PSPDEV=/path/to/pspdev ./build.sh          # -> dist/SEPLUGINS/pspdb/
 PSPDEV=/path/to/pspdev ./build.sh clean    # run this after changing a header
 ```
 
-On Windows, build from WSL. `tools/testprx` is a small test module for `psp load`.
+On Windows, build from WSL. `tools/testprx` is a small test module for `pspdb load`.
 
 ## Known limits
 
-- One PC client at a time.
-- A large file sent while a game runs is slow: the game leaves little network memory.
+- One PC client per link.
+- Over USB in a game, Wi-Fi stays off for that run (with `usb_skips_wifi=1`); unplugging does not bring it up.
+- `pspdb usb storage` works in the XMB only.
+- A large file sent over Wi-Fi while a game runs is slow: the game leaves little network memory.
 - ARK does not open its VSH menu with SELECT alone while the PSP keeps Wi-Fi through DHCP; that is ARK's own check. Press **L+R+SELECT**, or set a static IP in the PSP's Wi-Fi profile.
 - Only tested on PSP-2000/3000 with ARK-5. PS Vita (Adrenaline) and PSP Go are untested.
 
 ## Similar projects
 
-None of these was used as code for this project.
-
-- [RemotePSP](https://github.com/noxxUY/RemotePSP) (Wi-Fi): streams the PSP screen to a PC, in the XMB and in games. It also uses a kernel plugin plus a network module. Its design was studied while making RemoteControl, but no code was taken; it has no license. It is view only: no buttons, files or commands.
-- [PSP-Stream](https://github.com/k7vinilstorage/PSP-Stream) (Wi-Fi) works the other way round: the PC screen goes to the PSP, and the PSP's buttons go back to the PC. The PSP is a remote screen and gamepad for the PC.
 - [PSPLink](https://github.com/pspdev/psplinkusb) (USB). Version [2.0](https://github.com/173210/psplink) also has a Wi-Fi netshell. It is the classic developer shell: file access, loading prx modules, module and thread lists, reset. It needs a USB cable, or the old 1.5 kernel for its Wi-Fi mode, and has no live view or button input.
+- [psp-usb-capture](https://github.com/AfinaLoves/psp-usb-capture) (USB): screen and audio streaming from games. Its USB device driver (MIT) is the base of `plugin/kernel/usb.c`.
+- [RemotePSP](https://github.com/noxxUY/RemotePSP) (Wi-Fi): streams the PSP screen to a PC, in the XMB and in games. It also uses a kernel plugin plus a network module. Its design was studied, but no code was taken; it has no license. It is view only: no buttons, files or commands.
+- [PSP-Stream](https://github.com/k7vinilstorage/PSP-Stream) (Wi-Fi) works the other way round: the PC screen goes to the PSP, and the PSP's buttons go back to the PC.
 - [RemoteJoyLite](https://github.com/PSP-Archive/RemoteJoyLite) and [RemoteJoy+](https://github.com/luqmana/RemoteJoyPlus) (USB): PSP screen on the PC and input from the PC.
 - [pspurp-link](https://github.com/cosh03/pspurp-link) (USB): PSPLink-based, with remote input for automated tests.
-- [psp-usb-capture](https://github.com/AfinaLoves/psp-usb-capture) (USB): screen and audio streaming from games.
 - [vitacompanion](https://github.com/devnoname120/vitacompanion) (PS Vita, Wi-Fi): the same idea on the Vita, with FTP, a command port and input injection.
 
-What RemoteControl adds is all of this over Wi-Fi, in one plugin for current ARK CFW. It works in the XMB, in games and in the HOME menu. The PC tool is a single command meant for scripts.
+What pspdb adds is all of this over USB or Wi-Fi, in one plugin for current ARK CFW. It works in the XMB, in games and in the HOME menu. The PC tool is a single command meant for scripts. (Not to be confused with PSPDB, a homebrew catalog.)
 
 ## License
 
-GPL-3.0. See [LICENSE](LICENSE).
+GPL-3.0. See [LICENSE](LICENSE). `plugin/kernel/usb.c` and `usb.h` are adapted from psp-usb-capture, Copyright (c) 2026 AfinaLoves, under the MIT license; its notice is kept in those files.
 
 ---
 
 ## По-русски
 
-RemoteControl — плагин для PSP (ARK-5) и утилита для ПК: управление PSP по Wi-Fi, примерно как `adb` для Android. Умеет:
+PSP Debug Bridge (pspdb; до версии 1.6 — RemoteControl) — плагин для PSP (ARK-5) и утилита для ПК: управление PSP по USB или Wi-Fi, примерно как `adb` для Android. Умеет:
 - скриншоты и живую картинку;
 - нажатия кнопок, в том числе в меню HOME;
 - работу с файлами;
@@ -177,22 +216,30 @@ RemoteControl — плагин для PSP (ARK-5) и утилита для ПК:
 - перезагрузку и выключение;
 - лог батареи;
 - список модулей и потоков, загрузку своих .prx без перезагрузки;
-- частоту кадров (`psp fps`) и сценарии из файла (`psp script`); пример проверки своего плагина — в разделе «Example: testing a plugin».
+- частоту кадров (`pspdb fps`) и сценарии из файла (`pspdb script`); пример проверки своего плагина — в разделе «Example: testing a plugin»;
+- переключение карты памяти в USB-накопитель на ПК и обратно (`pspdb usb storage` / `pspdb usb back`, только в XMB).
 
-Если программа сама поднимает Wi-Fi (браузер, FTP, онлайн-игра), плагин не подключается сам: он ждёт её подключения и работает поверх него. Когда программа выключает сеть, плагин сперва закрывает свои соединения и ждёт, пока она не включит сеть снова. Ad-hoc не поддерживается. С 1.6 работает и наоборот: если сеть плагина уже поднята, а программа (FTP лаунчера ARK) поднимает свою позже, плагин отдаёт ей сеть — закрывает соединения и выключает свой Wi-Fi, — работает поверх её подключения, а после её выключения подключается снова. При обновлении с 1.5 очистите в `remotectrl.ini` строку `exclude=ARK_01234`.
+По USB плагин сам служит USB-устройством (054C:01CE) и отвечает из ядра, без сетевых модулей. Если в игре или homebrew к моменту запуска сети PSP подключена кабелем к ПК с драйвером pspdb, Wi-Fi не поднимается совсем (`usb_skips_wifi=1`) — игре остаётся ~300 КБ памяти. Утилита на ПК выбирает USB, если PSP на кабеле, иначе Wi-Fi; `--usb` / `--wifi` задают явно.
+
+В режиме накопителя USB-связь выключена, плагин не пишет на карту и отказывает в файловых командах по Wi-Fi. Назад: извлечь диск на ПК, затем `pspdb usb back` (по Wi-Fi) или вынуть кабель. Встроенное «USB-соединение» XMB при включённом USB плагина не используйте.
+
+Если программа сама поднимает Wi-Fi (браузер, FTP, онлайн-игра), плагин не подключается сам: он ждёт её подключения и работает поверх него. Когда программа выключает сеть, плагин сперва закрывает свои соединения и ждёт, пока она не включит сеть снова. Ad-hoc не поддерживается. Работает и наоборот: если сеть плагина уже поднята, а программа (FTP лаунчера ARK) поднимает свою позже, плагин отдаёт ей сеть и работает поверх её подключения, а после её выключения подключается снова.
 
 Проверено на PSP 2000/3000, 6.61 ARK-5 (5.3.0) + cIPL.
 
 **Установка:**
-1. Скопируй папку `SEPLUGINS/RemoteControl/` из релиза на карту.
+1. Скопируй папку `SEPLUGINS/pspdb/` из релиза на карту.
 2. Добавь в `PLUGINS.TXT` три строки из раздела Install выше.
-3. В `remotectrl.ini` укажи `ssid=` своей сети. Сеть должна быть сохранена на PSP.
-4. Включи переключатель WLAN и выключи автосон.
+3. Для Wi-Fi: в `pspdb.ini` укажи `ssid=` своей сети (сеть должна быть сохранена на PSP), включи переключатель WLAN и выключи автосон.
+4. Для USB: `pip install pyusb libusb-package`; на Windows один раз поставь драйвер WinUSB через [Zadig](https://zadig.akeo.ie) (Options → List All Devices → устройство с USB ID `054C 01CE` (своего имени у него нет) → WinUSB → Install Driver). PSP при этом в XMB на кабеле, «USB-соединение» не открывать (потом им можно пользоваться как обычно: отладочный канал на это время уступает порт). Если Windows подключает и тут же теряет PSP (звук подключения каждые несколько секунд), значит, порт её не держит; встроенный режим «USB-соединение» там рвётся так же. Попробуй другой порт; иногда помогает USB-хаб. На Linux драйвер не нужен, но нужен доступ к устройству: правило udev из раздела USB setup выше.
+
+**Обновление с RemoteControl 1.x:** скопируй `SEPLUGINS/pspdb/`, перенеси настройки из `RemoteControl/remotectrl.ini` в `pspdb/pspdb.ini` (как минимум `ssid=`), в `PLUGINS.TXT` замени три строки `ms0:/SEPLUGINS/RemoteControl/remotectrl.prx` на `ms0:/SEPLUGINS/pspdb/pspdb.prx` (обе версии сразу не включать), перезагрузи PSP и проверь `pspdb ping`; потом старую папку можно удалить. Утилита теперь `pc/pspdb.py`.
 
 На ПК:
 ```
-python pc/psp.py --ip <адрес PSP> ping
+python pc/pspdb.py ping
+python pc/pspdb.py --ip <адрес PSP> ping
 ```
-Все команды показывает `psp --help`.
+Все команды показывает `pspdb --help`.
 
 Если PSP не загружается, включи её с зажатой R: откроется меню восстановления ARK, там выключи плагин.

@@ -1,5 +1,5 @@
-TARGET = remotectrl_net
-OBJS = main.o mini.o RemoteCtrlLib.o
+TARGET = pspdb_net
+OBJS = main.o mini.o PspdbLib.o
 
 BUILD_PRX = 1
 PRX_EXPORTS = exports.exp

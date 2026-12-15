@@ -1,0 +1,28 @@
+/* PSP Debug Bridge kernel module: what main.c and usb_link.c share. */
+#ifndef KPRIV_H
+#define KPRIV_H
+
+#include <stdarg.h>
+
+extern char g_dir[];
+extern volatile int g_storage;      /* the Memory Stick is a USB drive: nothing of ours writes to it */
+
+void log_msg(const char *f, ...);
+int kvformat(char *out, int max, const char *f, va_list ap);
+int kformat(char *out, int max, const char *f, ...);
+
+/* main.c: state for ping / info */
+const char *k_mode(void);           /* xmb | game | homebrew */
+const char *k_game(void);
+unsigned int k_free_kb(void);       /* largest free block in the program's partition */
+const char *k_net_ip(void);         /* the Wi-Fi module's address, "?" if none */
+const char *k_net_name(void);       /* off | own | shared */
+int k_lock_init(void);
+
+/* usb_link.c */
+int usb_link_register(void);        /* module_start: register the driver */
+void usb_link_start(void);          /* start the USB thread */
+int usb_link_attached(void);        /* a PC has configured our device */
+int usb_link_wait(int ms);          /* wait up to ms for a PC; 1 = attached */
+
+#endif

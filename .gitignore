@@ -3,7 +3,7 @@ plugin/**/*.o
 plugin/**/*.elf
 plugin/**/*.prx
 plugin/**/*.SFO
-plugin/net/RemoteCtrlLib.S
+plugin/net/PspdbLib.S
 plugin/kernel/exports.c
 plugin/net/exports.c
 tools/testprx/*.o
@@ -12,10 +12,13 @@ tools/testprx/*.prx
 tools/testprx/exports.c
 shots/
 battery/
-pc/psp.json
+pc/pspdb.json
 __pycache__/
 *.zip
 tools/netcycle/*.o
 tools/netcycle/*.elf
 tools/netcycle/*.SFO
 tools/netcycle/EBOOT.PBP
+# personal, never in git: project notes, scratch tools, donors, backups
+STATE.md
+local/

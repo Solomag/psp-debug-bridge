@@ -7,7 +7,7 @@
 
 PSP_MODULE_INFO("RcTestPrx", 0, 1, 0);
 
-static char g_log[160] = "ms0:/SEPLUGINS/RemoteControl/testprx.log";
+static char g_log[160] = "ms0:/SEPLUGINS/pspdb/testprx.log";
 static volatile int g_run;
 static SceUID g_th = -1;
 

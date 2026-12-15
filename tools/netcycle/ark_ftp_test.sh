@@ -6,7 +6,7 @@
 set -u
 N=${1:-3}; TAG=${2:-ark}
 cd "$(dirname "$0")/../../pc"
-P="python -I -X utf8 psp.py"
+P="python -I -X utf8 pspdb.py"
 IP=$($P ping | sed -n 's/.* ip=\([0-9.]*\) .*/\1/p')
 ftp_list() {
     python -I -X utf8 - "$IP" <<'EOF'
@@ -32,5 +32,5 @@ for c in $(seq 1 "$N"); do
     [ $ok = 1 ] || echo "own network NOT back"
     $P shot "../shots/${TAG}_$c.png" >/dev/null
 done
-$P get ms0:/SEPLUGINS/RemoteControl/remotectrl.log "../shots/${TAG}_rc.log" >/dev/null
+$P get ms0:/SEPLUGINS/pspdb/pspdb.log "../shots/${TAG}_rc.log" >/dev/null
 grep -E "hand over|handed|init again|kept|answered|refused" "../shots/${TAG}_rc.log"

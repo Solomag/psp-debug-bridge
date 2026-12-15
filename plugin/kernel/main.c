@@ -1,13 +1,16 @@
 /*
- * RemoteControl - kernel part (remotectrl.prx, loaded by ARK from SEPLUGINS).
+ * PSP Debug Bridge - kernel part (pspdb.prx, loaded by ARK from SEPLUGINS).
  *
  *  - hooks the button-reading functions (sceCtrl syscalls and, in the XMB,
  *    vshCtrlReadBufferPositive) and ORs in buttons sent from the PC;
- *  - exports a small syscall library (RemoteCtrlLib) to the user-mode
- *    network module remotectrl_net.prx: read the displayed frame, set input,
+ *  - exports a small syscall library (PspdbLib) to the user-mode
+ *    network module pspdb_net.prx: read the displayed frame, set input,
  *    HOME / exit game;
- *  - loads the PSP network modules and remotectrl_net.prx (in games only
- *    after a delay, so the game reserves its memory first).
+ *  - serves the same commands over USB itself (usb_link.c), no network
+ *    modules needed;
+ *  - loads the PSP network modules and pspdb_net.prx (in games only
+ *    after a delay, so the game reserves its memory first; not at all when
+ *    the USB cable is in by then and usb_skips_wifi=1).
  *
  * Remote input always has a deadline: buttons are released by time even if
  * the network module or the connection dies.
@@ -30,13 +33,15 @@
 #include <zlib.h>
 
 #include "rc_protocol.h"
+#include "rc_lib.h"
+#include "kpriv.h"
 
-PSP_MODULE_INFO("RemoteCtrl", PSP_MODULE_KERNEL, 1, 0);
+PSP_MODULE_INFO("Pspdb", PSP_MODULE_KERNEL, 2, 0);
 
 #define XMB_DELAY_US  (8 * 1000 * 1000)
 #define MAX_PATH_LEN  128
 
-static char g_dir[MAX_PATH_LEN] = "ms0:/SEPLUGINS/RemoteControl/";
+char g_dir[MAX_PATH_LEN] = "ms0:/SEPLUGINS/pspdb/";
 static char g_log[MAX_PATH_LEN + 16];
 
 static struct {
@@ -49,7 +54,9 @@ static struct {
     int hbw_reserve_kb;  /* held from start until the network loads */
     int battery_log;     /* s between battery.csv lines, 0 = off */
     char exclude[160];   /* comma-separated parts of EBOOT paths where we stay off */
-} cfg = { 20, 300, PSP_MEMORY_PARTITION_USER, 1, 1, 10, 700, 60, "" };
+    int usb;             /* USB link on */
+    int usb_skips_wifi;  /* game / homebrew: no Wi-Fi when the USB link is up by then */
+} cfg = { 20, 300, PSP_MEMORY_PARTITION_USER, 1, 1, 10, 700, 60, "", 1, 1 };
 static SceUID g_reserve = -1;
 
 /* ------------------------------------------------------------------ */
@@ -66,35 +73,58 @@ static int fmt_uint(char *o, unsigned int v, int base, int width)
     return k;
 }
 
-/* %s %d %u %x %X(08) only */
-static int vformat(char *out, int max, const char *f, va_list ap)
+/* %s %c %d %u %x %X, optional width with 0 padding (as in net/mini.c) */
+int kvformat(char *out, int max, const char *f, va_list ap)
 {
     int n = 0;
-    char tmp[16];
-    for (; *f && n < max - 1; f++) {
-        if (*f != '%') { out[n++] = *f; continue; }
+    if (max <= 0) return 0;
+    for (; *f; f++) {
+        if (*f != '%') { if (n + 1 < max) out[n] = *f; n++; continue; }
         f++;
-        int k = 0;
+        int zero = 0, width = 0;
+        if (*f == '0') { zero = 1; f++; }
+        while (*f >= '0' && *f <= '9') width = width * 10 + (*f++ - '0');
+        char tmp[16];
         const char *s = tmp;
+        int k = 0, i;
         if (*f == 's') { s = va_arg(ap, const char *); if (!s) s = "(null)"; k = strlen(s); }
-        else if (*f == 'd') { int v = va_arg(ap, int); if (v < 0) { tmp[0] = '-'; k = 1 + fmt_uint(tmp + 1, -v, 10, 0); } else k = fmt_uint(tmp, v, 10, 0); }
-        else if (*f == 'u') k = fmt_uint(tmp, va_arg(ap, unsigned int), 10, 0);
-        else if (*f == 'x') k = fmt_uint(tmp, va_arg(ap, unsigned int), 16, 0);
-        else if (*f == 'X') k = fmt_uint(tmp, va_arg(ap, unsigned int), 16, 8);
-        else { tmp[0] = *f; k = 1; }
-        while (k-- > 0 && n < max - 1) out[n++] = *s++;
+        else if (*f == 'c') { tmp[0] = (char)va_arg(ap, int); k = 1; }
+        else if (*f == 'd' || *f == 'u' || *f == 'x' || *f == 'X') {
+            unsigned int v;
+            int neg = 0, base = (*f == 'x' || *f == 'X') ? 16 : 10;
+            if (*f == 'd') { int iv = va_arg(ap, int); if (iv < 0) { neg = 1; v = -iv; } else v = iv; }
+            else v = va_arg(ap, unsigned int);
+            char r[12];
+            int m = 0;
+            do { int d = v % base; r[m++] = d < 10 ? '0' + d : (*f == 'x' ? 'a' : 'A') + d - 10; v /= base; } while (v);
+            if (neg) tmp[k++] = '-';
+            while (m + k < width) tmp[k++] = zero ? '0' : ' ';
+            while (m) tmp[k++] = r[--m];
+        } else { tmp[0] = *f; k = 1; if (!*f) break; }
+        for (i = 0; i < k; i++) { if (n + 1 < max) out[n] = s[i]; n++; }
     }
-    out[n] = 0;
+    out[n < max ? n : max - 1] = 0;
     return n;
 }
 
-static void log_msg(const char *f, ...)
+int kformat(char *out, int max, const char *f, ...)
+{
+    va_list ap;
+    va_start(ap, f);
+    int n = kvformat(out, max, f, ap);
+    va_end(ap);
+    return n;
+}
+
+void log_msg(const char *f, ...)
 {
     char line[160];
     va_list ap;
+    if (g_storage) return;      /* the Memory Stick is the PC's now */
     va_start(ap, f);
-    int n = vformat(line, sizeof(line) - 2, f, ap);
+    int n = kvformat(line, sizeof(line) - 2, f, ap);
     va_end(ap);
+    if (n > (int)sizeof(line) - 3) n = sizeof(line) - 3;
     line[n++] = '\r';
     line[n++] = '\n';
     SceUID fd = sceIoOpen(g_log, PSP_O_WRONLY | PSP_O_CREAT | PSP_O_APPEND, 0777);
@@ -119,7 +149,7 @@ static void read_config(void)
     static char buf[4096];   /* the shipped ini is ~1.4 KB with comments */
     char path[MAX_PATH_LEN + 16];
     strcpy(path, g_dir);
-    strcat(path, "remotectrl.ini");
+    strcat(path, "pspdb.ini");
     SceUID fd = sceIoOpen(path, PSP_O_RDONLY, 0);
     if (fd < 0)
         return;
@@ -144,6 +174,8 @@ static void read_config(void)
             else if (!strcmp(line, "homebrew_delay")) cfg.hbw_delay = parse_int(v);
             else if (!strcmp(line, "homebrew_reserve_kb")) cfg.hbw_reserve_kb = parse_int(v);
             else if (!strcmp(line, "battery_log")) cfg.battery_log = parse_int(v);
+            else if (!strcmp(line, "usb")) cfg.usb = parse_int(v);
+            else if (!strcmp(line, "usb_skips_wifi")) cfg.usb_skips_wifi = parse_int(v);
             else if (!strcmp(line, "exclude")) {
                 int k = 0;
                 while (v[k] && v[k] != '\r' && k < (int)sizeof(cfg.exclude) - 1) { cfg.exclude[k] = v[k]; k++; }
@@ -318,13 +350,19 @@ static void install_vsh_hook(void)
 }
 
 /* ------------------------------------------------------------------ */
-/* syscall library for remotectrl_net.prx                              */
+/* syscall library for pspdb_net.prx                              */
 /* ------------------------------------------------------------------ */
 
 static int user_range_ok(const void *p, unsigned int len)
 {
     unsigned int a = (unsigned int)p;
     return a && !(a & 0x80000000) && !((a + len) & 0x80000000) && a + len >= a;
+}
+
+/* a buffer from the caller: any address from a kernel caller (our USB link, k1 = 0), else user memory only */
+static int caller_buf_ok(int k1, const void *p, unsigned int len)
+{
+    return (k1 & 0x100000) ? user_range_ok(p, len) : p != NULL;
 }
 
 static unsigned short c8888_to_565(unsigned int c)
@@ -425,7 +463,7 @@ out:
 int rcReadRows(int y, int n, void *dst)
 {
     int k1 = pspSdkSetK1(0);
-    int ret = user_range_ok(dst, n * 480 * 2) ? read_rows(y, n, dst, 1) : -1;
+    int ret = caller_buf_ok(k1, dst, n * 480 * 2) ? read_rows(y, n, dst, 1) : -1;
     pspSdkSetK1(k1);
     return ret;
 }
@@ -537,7 +575,7 @@ int rcShotRead(void *dst, int max)
 {
     int k1 = pspSdkSetK1(0);
     int ret = 0;
-    if (!s_active || max <= 0 || !user_range_ok(dst, max)) { ret = s_done ? 0 : -1; goto out; }
+    if (!s_active || max <= 0 || !caller_buf_ok(k1, dst, max)) { ret = s_done ? 0 : -1; goto out; }
     s_z.next_out = dst;
     s_z.avail_out = max;
     while (s_z.avail_out && !s_done) {
@@ -690,9 +728,9 @@ int rcRun(const char *path, int kind)
 {
     int k1 = pspSdkSetK1(0);
     int ret = -1, i;
-    if ((kind == RC_RUN_EBOOT || kind == RC_RUN_ISO) && user_range_ok(path, 1)) {
+    if ((kind == RC_RUN_EBOOT || kind == RC_RUN_ISO) && caller_buf_ok(k1, path, 1)) {
         int ended = 0;
-        for (i = 0; i < (int)sizeof(s_run_path) - 1 && user_range_ok(path + i, 1); i++) {
+        for (i = 0; i < (int)sizeof(s_run_path) - 1 && caller_buf_ok(k1, path + i, 1); i++) {
             if (!path[i]) { ended = 1; break; }
             s_run_path[i] = path[i];
         }
@@ -736,7 +774,7 @@ int rcInfo(int *out, int n)
     v[RC_INFO_HEN_MINOR]    = sctrlHENGetMinorVersion();
     v[RC_INFO_APITYPE]      = sceKernelInitApitype();
     if (n > RC_INFO_COUNT) n = RC_INFO_COUNT;
-    if (n <= 0 || !user_range_ok(out, n * 4))
+    if (n <= 0 || !caller_buf_ok(k1, out, n * 4))
         n = -1;
     else
         for (i = 0; i < n; i++) out[i] = v[i];
@@ -800,7 +838,7 @@ int rcPsItem(int kind, int idx, char *out, int max)
     int k1 = pspSdkSetK1(0);
     int ret = -1;
     char line[160];
-    if ((kind != RC_PS_MODULES && kind != RC_PS_THREADS) || idx < 0 || max < 2 || !user_range_ok(out, max))
+    if ((kind != RC_PS_MODULES && kind != RC_PS_THREADS) || idx < 0 || max < 2 || !caller_buf_ok(k1, out, max))
         goto out;
     if (idx == 0) {
         int n = 0, i;
@@ -946,11 +984,11 @@ static int path_eq(const char *a, const char *b)
 }
 
 /* Copy a NUL-terminated user string; length, or < 0 if empty / too long / bad */
-static int copy_user_path(char *dst, int max, const char *src)
+static int copy_user_path(int k1, char *dst, int max, const char *src)
 {
     int i;
     for (i = 0; ; i++) {
-        if (!user_range_ok(src + i, 1)) { dst[0] = 0; return -1; }
+        if (!caller_buf_ok(k1, src + i, 1)) { dst[0] = 0; return -1; }
         if (!src[i]) break;
         if (i == max - 1) { dst[0] = 0; return -2; }   /* no room for the end */
         dst[i] = src[i];
@@ -967,7 +1005,7 @@ int rcLoad(const char *path, int op)
     if (op != RC_LOAD_START && op != RC_LOAD_STOP)
         goto out;
     if (s_load_busy) { ret = RC_LOAD_ERR_BUSY; goto out; }
-    if (copy_user_path(p, sizeof(p), path) < 0) { ret = RC_LOAD_ERR_PATH; goto out; }
+    if (copy_user_path(k1, p, sizeof(p), path) < 0) { ret = RC_LOAD_ERR_PATH; goto out; }
     for (i = 0; i < LOADED_MAX; i++) {
         if (s_loaded[i].uid > 0 && !loaded_alive(i)) {   /* unloaded itself meanwhile */
             s_loaded[i].uid = 0;
@@ -1016,9 +1054,9 @@ static int format(char *out, int max, const char *f, ...)
 {
     va_list ap;
     va_start(ap, f);
-    int n = vformat(out, max, f, ap);
+    int n = kvformat(out, max, f, ap);
     va_end(ap);
-    return n;
+    return n > max - 1 ? max - 1 : n;
 }
 
 static int put2(char *p, int v) { p[0] = '0' + (v / 10) % 10; p[1] = '0' + v % 10; return 2; }
@@ -1049,6 +1087,10 @@ static int battery_thread(SceSize args, void *argp)
                     power_call(0x2085D15D), power_call(0x8EFB3FA2), power_call(0x483CE86B),
                     power_call(0x28E12023), power_call(0x1E490401), power_call(0x87440F5E), mode);
 
+        if (g_storage) {                /* the Memory Stick is the PC's now */
+            sceKernelDelayThread(cfg.battery_log * 1000 * 1000);
+            continue;
+        }
         SceUID fd = sceIoOpen(path, PSP_O_RDONLY, 0);
         int fresh = fd < 0;
         if (!fresh) {
@@ -1079,7 +1121,7 @@ static int battery_thread(SceSize args, void *argp)
  * network modules at any time, its own (shared) or the one it brought up after
  * ours was handed over to it (own at start). Closing them under our open sockets (and
  * unloading code our thread is waiting in) froze the PSP. So the network
- * module hooks the program's term calls: the hook (in remotectrl_net.prx)
+ * module hooks the program's term calls: the hook (in pspdb_net.prx)
  * makes our thread close its sockets and step out first, then goes on to
  * the real function through a trampoline in that module.
  */
@@ -1106,7 +1148,7 @@ static u32 s_init_jh;                   /* the jump to the net module's sceNetIn
  * the caller's module) gets the 2 moved instructions and a jump back.
  * 0 = patched, 1 = already ours, < 0 = not possible (left alone).
  */
-int rcHookNet(int which, void *hook, u32 *tramp)
+int rcHookNet(int which, void *hook, unsigned int *tramp)
 {
     int k1 = pspSdkSetK1(0), ret;
     u32 h = (u32)hook, t = (u32)tramp, f = 0;
@@ -1168,7 +1210,7 @@ int rcFps(int ms, int *out)
     int ret = -1;
     if (ms < 100) ms = 100;
     if (ms > 10000) ms = 10000;
-    if (user_range_ok(out, 12)) {
+    if (caller_buf_ok(k1, out, 12)) {
         void *last = NULL;
         int bw, pf, flips = 0, vbl = 0;
         sceDisplayWaitVblankStart();
@@ -1195,8 +1237,91 @@ int rcFps(int ms, int *out)
 /* Kernel status for PING: hooks | (vsh hook << 8) */
 int rcStatus(void)
 {
-    return g_hooks | ((o_vsh_read != NULL || g_hijacked) << 8);
+    return g_hooks | ((o_vsh_read != NULL || g_hijacked) ? RC_STATUS_VSH : 0)
+         | (g_storage ? RC_STATUS_STORAGE : 0) | (usb_link_attached() ? RC_STATUS_USB : 0);
 }
+
+/*
+ * One command at a time across Wi-Fi and USB: a screenshot or a load in
+ * progress is the kernel's only one. A command holds it for at most ~30 s
+ * (a 30 s hold); a second link waits that long, then gets "busy".
+ */
+static SceUID s_lock = -1;
+static SceUID s_lock_holder;
+
+int rcLock(int on)
+{
+    int k1 = pspSdkSetK1(0), ret = 0;
+    if (on) {
+        SceUInt tmo = 35 * 1000 * 1000;
+        ret = s_lock >= 0 ? sceKernelWaitSema(s_lock, 1, &tmo) : 0;
+        if (ret < 0) ret = RC_ERR_BUSY;
+        else s_lock_holder = sceKernelGetThreadId();
+    } else if (s_lock >= 0 && s_lock_holder == sceKernelGetThreadId()) {
+        s_lock_holder = 0;
+        sceKernelSignalSema(s_lock, 1);
+    }
+    pspSdkSetK1(k1);
+    return ret;
+}
+
+/* the Wi-Fi state, shown in ping / info over USB */
+static char s_net_ip[16] = "?";
+static int s_net_shared;
+
+int rcSetNet(const char *ip, int shared)
+{
+    int k1 = pspSdkSetK1(0), i;
+    for (i = 0; i < (int)sizeof(s_net_ip) - 1 && caller_buf_ok(k1, ip + i, 1) && ip[i]; i++)
+        s_net_ip[i] = ip[i];
+    s_net_ip[i] = 0;
+    s_net_shared = shared;
+    pspSdkSetK1(k1);
+    return 0;
+}
+
+const char *k_net_ip(void) { return s_net_ip; }
+
+int k_lock_init(void)
+{
+    s_lock = sceKernelCreateSema("pspdb_cmd", 0, 1, 1, NULL);
+    return s_lock;
+}
+
+const char *k_mode(void)
+{
+    return sceKernelInitApitype() >= 0x200 ? "xmb" : is_homebrew() ? "homebrew" : "game";
+}
+
+/* the game's ID (UMD_DATA.BIN), the homebrew's folder, "-" in the XMB */
+static char s_game[16] = "-";
+static int s_game_read;
+
+const char *k_game(void)
+{
+    if (!s_game_read && sceKernelInitApitype() < 0x200 && !is_homebrew()) {
+        SceUID fd = sceIoOpen("disc0:/UMD_DATA.BIN", PSP_O_RDONLY, 0);
+        s_game_read = 1;
+        if (fd >= 0) {
+            char id[11];
+            int i;
+            memset(id, 0, sizeof(id));
+            if (sceIoRead(fd, id, 10) == 10) {
+                for (i = 0; i < 10 && id[i] && id[i] != '|'; i++) s_game[i] = id[i];
+                s_game[i] = 0;
+            }
+            sceIoClose(fd);
+        }
+    }
+    return s_game;
+}
+
+unsigned int k_free_kb(void)
+{
+    int part = (cfg.partition <= 0 || cfg.partition == 5) ? PSP_MEMORY_PARTITION_USER : cfg.partition;
+    return sceKernelPartitionMaxFreeMemSize(part) / 1024;
+}
+const char *k_net_name(void) { return s_net_ip[0] == '?' ? "off" : s_net_shared ? "shared" : "own"; }
 
 /* ------------------------------------------------------------------ */
 /* startup                                                             */
@@ -1334,7 +1459,7 @@ static int load_sys_net(int quiet)
  * library, which fails with 0x80020139 because we loaded them already, and
  * the program gives up. When the modules in question are the ones we loaded,
  * answer 0 instead: they are there, the same code. Its sceNetInit then hands
- * the network over (see remotectrl_net.prx). The inet group also has the
+ * the network over (see pspdb_net.prx). The inet group also has the
  * resolver, which we never load: load it here. The matching unload answers 0
  * and keeps our modules (the resolver goes): we bring our network up on them
  * again afterwards.
@@ -1502,7 +1627,11 @@ static int init_thread(SceSize args, void *argp)
     const char *file = sceKernelInitFileName();
     char name[16] = "-";
     if (!file) file = "";
-    if (hbw) eboot_name(file, name);
+    if (hbw) {
+        eboot_name(file, name);
+        strcpy(s_game, name);
+        s_game_read = 1;
+    }
     /* loading a module into partition 5 (volatile memory) powered the PSP off */
     if (cfg.partition <= 0 || cfg.partition == 5)
         cfg.partition = PSP_MEMORY_PARTITION_USER;
@@ -1519,6 +1648,10 @@ static int init_thread(SceSize args, void *argp)
         if (g_reserve >= 0) {
             log_msg("free reserve: %X", sceKernelFreePartitionMemory(g_reserve));
             g_reserve = -1;
+        }
+        if (cfg.usb && cfg.usb_skips_wifi && usb_link_attached()) {
+            log_msg("USB link is up: no Wi-Fi in this homebrew (usb_skips_wifi=1)");
+            return sceKernelExitDeleteThread(0);
         }
         unsigned int fr = sceKernelPartitionMaxFreeMemSize(cfg.partition);
         log_msg("partition %d max free %u KB", cfg.partition, fr / 1024);
@@ -1539,6 +1672,10 @@ static int init_thread(SceSize args, void *argp)
             return sceKernelExitDeleteThread(0);
         }
         sceKernelDelayThread(cfg.game_delay * 1000 * 1000);
+        if (cfg.usb && cfg.usb_skips_wifi && usb_link_attached()) {
+            log_msg("USB link is up: no Wi-Fi in this game (usb_skips_wifi=1)");
+            return sceKernelExitDeleteThread(0);
+        }
         unsigned int fr = sceKernelPartitionMaxFreeMemSize(cfg.partition);
         log_msg("partition %d max free %u KB", cfg.partition, fr / 1024);
         if (fr < (unsigned int)cfg.min_memory_kb * 1024) {
@@ -1550,7 +1687,7 @@ static int init_thread(SceSize args, void *argp)
     /*
      * Did the program load the Wi-Fi (access point) library itself? Then the
      * network module must not init or connect: it only uses a connection the
-     * program brings up (see remotectrl_net.prx). Ad-hoc is only logged.
+     * program brings up (see pspdb_net.prx). Ad-hoc is only logged.
      */
     int app_net = 0;
     if (!xmb) {
@@ -1564,7 +1701,7 @@ static int init_thread(SceSize args, void *argp)
 
     char path[MAX_PATH_LEN + 32], arg[MAX_PATH_LEN + 48];
     strcpy(path, g_dir);
-    strcat(path, "remotectrl_net.prx");
+    strcat(path, "pspdb_net.prx");
     strcpy(arg, g_dir);
     strcat(arg, xmb ? "|xmb|" : hbw ? "|hbw|" : "|game|");
     {
@@ -1597,7 +1734,7 @@ int module_start(SceSize args, void *argp)
         }
     }
     strcpy(g_log, g_dir);
-    strcat(g_log, "remotectrl.log");
+    strcat(g_log, "pspdb.log");
 
     /* keep the log small: start over when it grows past 32 KB */
     SceUID fd = sceIoOpen(g_log, PSP_O_RDONLY, 0);
@@ -1609,7 +1746,7 @@ int module_start(SceSize args, void *argp)
             if (fd >= 0) sceIoClose(fd);
         }
     }
-    log_msg("=== RemoteCtrl %s ===", RC_VERSION);
+    log_msg("=== %s %s ===", RC_PRODUCT, RC_VERSION);
 
     install_ctrl_hooks();
     log_msg("ctrl hooks %d, hijacked %d (hijack %X)", g_hooks, g_hijacked, (u32)s_hijack);
@@ -1629,6 +1766,12 @@ int module_start(SceSize args, void *argp)
                                                       cfg.hbw_reserve_kb * 1024, NULL);
             log_msg("reserve %d KB for the network: %X", cfg.hbw_reserve_kb, g_reserve);
         }
+    }
+
+    k_lock_init();
+    if (cfg.usb) {
+        log_msg("usb: register %X", usb_link_register());
+        usb_link_start();
     }
 
     SceUID th = sceKernelCreateThread("rc_init", init_thread, 0x40, 0x1000, 0, NULL);

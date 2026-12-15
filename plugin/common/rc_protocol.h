@@ -1,7 +1,8 @@
 /*
- * RemoteControl: protocol between the PC tool (pc/psp.py) and the PSP plugin.
+ * PSP Debug Bridge: protocol between the PC tool (pc/pspdb.py) and the PSP plugin.
  *
- * TCP, port RC_TCP_PORT. All integers little-endian.
+ * Wi-Fi: TCP, port RC_TCP_PORT. USB: the same byte stream over one bulk OUT
+ * (PC -> PSP) and one bulk IN endpoint (see RC_USB_*). All integers little-endian.
  * PC -> PSP: rc_req (20 bytes). PSP -> PC: rc_resp header, then payload.
  * If rc_resp.len == RC_LEN_CHUNKED the payload is a series of
  * [u32 n][n bytes] chunks ending with n == 0.
@@ -12,7 +13,8 @@
 #ifndef RC_PROTOCOL_H
 #define RC_PROTOCOL_H
 
-#define RC_VERSION      "1.6"
+#define RC_VERSION      "2.0"
+#define RC_PRODUCT      "PSP Debug Bridge"
 
 /* rcNetLoad: the program loaded network modules while we were loading them; still loading after 10 s
  * (the next call waits for that load and gives its result) */
@@ -44,7 +46,39 @@ enum {
     RC_CMD_LOAD    = 16, /* a = path length, b = RC_LOAD_*; path follows; status = module id or error */
     RC_CMD_PAD     = 17, /* like INPUT but replies at once: hold a until b ms from now (live view) */
     RC_CMD_FPS     = 18, /* a = window ms (100..10000); -> 3 x u32: flips, vblanks, elapsed us */
+    RC_CMD_USB     = 19, /* a = RC_USBMODE_*: USB mass storage on / back to the debug link (XMB only) */
 };
+
+#define RC_USBMODE_LINK     0   /* our USB device (the debug link) */
+#define RC_USBMODE_STORAGE  1   /* Memory Stick as a USB drive; replies, then switches after ~0.5 s */
+
+/* errors of the USB command */
+#define RC_USB_ERR_MODE     (-2)   /* not in the XMB (a game or homebrew uses the Memory Stick) */
+#define RC_USB_ERR_OFF      (-3)   /* usb=0 in the ini */
+#define RC_USB_ERR_CABLE    (-4)   /* no cable */
+#define RC_USB_ERR_XMB      (-5)   /* the XMB's own USB Connection is on */
+
+/* a command refused: another link (USB or Wi-Fi) runs one; storage mode is on */
+#define RC_ERR_BUSY         (-20)
+#define RC_ERR_STORAGE      (-21)
+
+/*
+ * USB: vendor-specific interface 0, bulk IN 0x81, bulk OUT 0x02. The PC needs
+ * the WinUSB driver for this ID (Zadig) on Windows. Neither side ever sends a
+ * transfer whose length is a multiple of 64 (full-speed packet size): one such
+ * would not end the other side's read; the last byte goes in a transfer of its own.
+ */
+#define RC_USB_VID          0x054C   /* Sony: the PSP's USB bus driver sets it */
+#define RC_USB_PID          0x01CE   /* PSPLink uses 0x01C9, pspcap 0x01CF */
+#define RC_USB_EP_IN        0x81
+#define RC_USB_EP_OUT       0x02
+#define RC_USB_PACKET       64
+/* vendor control request (type 0x41, no data): the PC starts a new session;
+ * the PSP drops what it is doing and buffered input, then sends one
+ * rc_resp { RC_RESP_MAGIC, RC_USB_RESET_ACK, wValue } before anything else
+ * (wValue: the PC's session number, so an ack for an older session is skipped) */
+#define RC_USB_REQ_RESET    1
+#define RC_USB_RESET_ACK    (-30)
 
 #define RC_LOAD_START   0   /* load and start a .prx */
 #define RC_LOAD_STOP    1   /* stop and unload a .prx this plugin loaded (same path) */
@@ -105,5 +139,10 @@ typedef struct {
 } rc_shot_hdr;
 
 #define RC_MAX_HOLD_MS 30000
+
+/* rcStatus(): hooks count | bits below */
+#define RC_STATUS_VSH       0x100   /* XMB button hook on */
+#define RC_STATUS_STORAGE   0x200   /* the Memory Stick is a USB drive: no file access */
+#define RC_STATUS_USB       0x400   /* a PC holds our USB device (configured) */
 
 #endif

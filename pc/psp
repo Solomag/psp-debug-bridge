@@ -1,2 +1,0 @@
-#!/bin/sh
-exec python -I -X utf8 "$(dirname "$0")/psp.py" "$@"

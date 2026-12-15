@@ -1,21 +1,23 @@
 #!/usr/bin/env bash
-# Build both PRX with PSPDEV (https://pspdev.github.io). Output: dist/SEPLUGINS/RemoteControl/
+# Build both PRX with PSPDEV (https://pspdev.github.io). Output: dist/SEPLUGINS/pspdb/
 #   PSPDEV=/path/to/pspdev ./build.sh [clean]
 # From Windows via WSL:  wsl -- bash ./build.sh
+# local/env.sh (not in git), if present, is read first: e.g. PSPDEV=... there.
 set -euo pipefail
+ROOT="$(cd "$(dirname "$0")" && pwd)"
+[ -f "$ROOT/local/env.sh" ] && . "$ROOT/local/env.sh"
 : "${PSPDEV:?set PSPDEV to the pspdev toolchain folder}"
 export PATH="$PSPDEV/bin:$PATH"
-ROOT="$(cd "$(dirname "$0")" && pwd)"
 cd "$ROOT/plugin/kernel"
 make ${1:-}
 # stubs for the user module to call the kernel library by syscall
 psp-build-exports -s exports.exp
-mv -f RemoteCtrlLib.S ../net/
+mv -f PspdbLib.S ../net/
 cd "$ROOT/plugin/net"
 make ${1:-}
 if [ -z "${1:-}" ]; then
-    OUT="$ROOT/dist/SEPLUGINS/RemoteControl"
+    OUT="$ROOT/dist/SEPLUGINS/pspdb"
     mkdir -p "$OUT"
-    cp "$ROOT/plugin/kernel/remotectrl.prx" "$ROOT/plugin/net/remotectrl_net.prx" "$ROOT/plugin/remotectrl.ini" "$OUT/"
+    cp "$ROOT/plugin/kernel/pspdb.prx" "$ROOT/plugin/net/pspdb_net.prx" "$ROOT/plugin/pspdb.ini" "$OUT/"
     ls -la "$OUT"
 fi

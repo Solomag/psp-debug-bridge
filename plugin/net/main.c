@@ -1,9 +1,9 @@
 /*
- * RemoteControl - user part (remotectrl_net.prx), loaded by remotectrl.prx.
+ * PSP Debug Bridge - Wi-Fi part (pspdb_net.prx), loaded by pspdb.prx.
  *
  * Connects to a saved Wi-Fi profile and serves one TCP client at a time
  * (protocol in rc_protocol.h). The frame and the button injection come from
- * the kernel part through the RemoteCtrlLib syscalls.
+ * the kernel part through the PspdbLib syscalls.
  */
 #include <pspkernel.h>
 #include <pspnet.h>
@@ -21,35 +21,13 @@
 
 #include "rc_protocol.h"
 
-PSP_MODULE_INFO("RemoteCtrlNet", 0, 1, 0);
+PSP_MODULE_INFO("PspdbNet", 0, 2, 0);
 
-/* kernel part (RemoteCtrlLib.S stubs) */
-int rcReadRows(int y, int n, void *dst);
-int rcInput(unsigned int buttons, unsigned int ms, unsigned int analog);
-int rcPowerTick(void);
-int rcHome(void);
-int rcExitGame(void);
-int rcStatus(void);
-int rcShotBegin(int half);
-int rcShotRead(void *dst, int max);
-int rcShotEnd(void);
-int rcRun(const char *path, int kind);
-int rcReboot(int mode);
-int rcInfo(int *out, int n);
-int rcScreen(int on);
-int rcPsItem(int kind, int idx, char *out, int max);
-int rcLoad(const char *path, int op);
-int rcFps(int ms, int *out);
-int rcHookNet(int which, void *hook, unsigned int *tramp);
-int rcNetMod(int which);       /* modid of inet (0) or sceNet (1), 0 if not loaded */
-int rcNetLoad(void);
+/* kernel part (PspdbLib.S stubs) */
+#include "rc_lib.h"
 
-#define W 480
-#define H 272
-#define STRIP 16
-#define RELEASE_GAP_MS 70
 
-static char g_dir[128] = "ms0:/SEPLUGINS/RemoteControl/";
+static char g_dir[128] = "ms0:/SEPLUGINS/pspdb/";
 static char g_log[160];
 static int  g_in_game;
 static int  g_partition = PSP_MEMORY_PARTITION_USER;
@@ -79,6 +57,7 @@ static void log_msg(const char *f, ...)
 {
     char line[192];
     va_list ap;
+    if (rcStatus() & RC_STATUS_STORAGE) return;   /* the Memory Stick is the PC's now */
     va_start(ap, f);
     int n = vsnprintf(line, sizeof(line) - 2, f, ap);
     va_end(ap);
@@ -98,7 +77,7 @@ static void read_config(void)
 {
     static char buf[4096];   /* the shipped ini is ~1.4 KB with comments */
     char path[160];
-    snprintf(path, sizeof(path), "%sremotectrl.ini", g_dir);
+    snprintf(path, sizeof(path), "%spspdb.ini", g_dir);
     SceUID fd = sceIoOpen(path, PSP_O_RDONLY, 0);
     if (fd < 0) return;
     int n = sceIoRead(fd, buf, sizeof(buf) - 1);
@@ -744,263 +723,48 @@ static int recv_all(int s, void *buf, int len, int timeout_ms)
     return 0;
 }
 
-static int send_resp(int s, int status, unsigned int len)
-{
-    rc_resp r = { RC_RESP_MAGIC, status, len };
-    return send_all(s, &r, sizeof(r));
-}
-
-static int send_chunk(int s, const void *data, unsigned int n)
-{
-    if (send_all(s, &n, 4) < 0) return -1;
-    return n ? send_all(s, data, n) : 0;
-}
-
 /* ------------------------------------------------------------------ */
-/* commands                                                            */
+/* commands (plugin/common/cmds.c) over the TCP client                 */
 /* ------------------------------------------------------------------ */
 
-static const char *mode_name(void)
+static int g_client = -1;
+
+static int tx_send(const void *p, int n) { return send_all(g_client, p, n); }
+static int tx_recv(void *p, int n, int ms) { return recv_all(g_client, p, n, ms); }
+static int tx_nap(int ms)
+{
+    if (ms < 100) { sceKernelDelayThread(ms * 1000); return g_leaving; }
+    return nap(ms);
+}
+#define cmd_log log_msg
+#define cmd_fmt snprintf
+static unsigned cmd_free_kb(void) { return (unsigned)(sceKernelMaxFreeMemSize() / 1024); }
+
+static const char *cmd_mode(void)
 {
     return g_in_game == 2 ? "homebrew" : g_in_game ? "game" : "xmb";
 }
+static const char *cmd_game(void) { return g_game; }
+static const char *cmd_ip(void) { return g_ip; }
+static const char *cmd_net(void) { return g_shared ? "shared" : "own"; }
+static const char *cmd_link(void) { return "wifi"; }
 
-static int info_text(char *buf, int max)
+static int cmd_status_text(char *buf, int max)
 {
     int st = rcStatus();
-    return snprintf(buf, max, "RemoteControl %s mode=%s game=%s ip=%s net=%s hooks=%d vsh=%d part=%d free=%uKB",
-                    RC_VERSION, mode_name(), g_game, g_ip, g_shared ? "shared" : "own", st & 0xFF, (st >> 8) & 1, g_partition,
-                    (unsigned)(sceKernelMaxFreeMemSize() / 1024));
+    return snprintf(buf, max, "%s %s link=wifi mode=%s game=%s ip=%s net=%s hooks=%d vsh=%d part=%d free=%uKB",
+                    RC_PRODUCT, RC_VERSION, cmd_mode(), g_game, g_ip, cmd_net(), st & 0xFF, (st & RC_STATUS_VSH) != 0,
+                    g_partition, cmd_free_kb());
 }
 
-/* the kernel module grabs and compresses the frame; we only send it */
-static int cmd_shot(int s, const rc_req *q)
-{
-    int half = q->a == 1;
-    rcPowerTick();
-    int fmt = rcShotBegin(half);
-    if (fmt < 0) {
-        log_msg("shot: %08X", fmt);
-        return send_resp(s, fmt, 0);
-    }
-    char buf[2048];
-    int ok = send_resp(s, 0, RC_LEN_CHUNKED) == 0;
-    rc_shot_hdr hdr = { half ? W / 2 : W, half ? H / 2 : H, fmt & 0xFF, (fmt >> 8) & 0xFF };
-    if (ok) ok = send_chunk(s, &hdr, sizeof(hdr)) == 0;
-    while (ok) {
-        int n = rcShotRead(buf, sizeof(buf));
-        if (n < 0) { log_msg("shot read %d", n); ok = 0; break; }
-        if (n == 0) break;
-        ok = send_chunk(s, buf, n) == 0;
-    }
-    rcShotEnd();
-    if (ok) ok = send_chunk(s, NULL, 0) == 0;
-    return ok ? 0 : -1;
-}
+static int cmd_usb(int mode) { return rcUsbMode(mode); }
 
-/* path of a.length bytes follows the request */
-static int recv_path(int s, const rc_req *q, char *path, int max)
-{
-    if (q->a == 0 || q->a >= (unsigned)max) return -1;
-    if (recv_all(s, path, q->a, 10000) < 0) return -1;
-    path[q->a] = 0;
-    return 0;
-}
-
-/* GET: status = file size, then the bytes chunked */
-static int cmd_getfile(int s, const rc_req *q)
-{
-    char path[200], buf[1024];
-    if (recv_path(s, q, path, sizeof(path)) < 0) return -1;
-    SceUID fd = sceIoOpen(path, PSP_O_RDONLY, 0);
-    if (fd < 0) return send_resp(s, fd, 0);
-    int size = (int)sceIoLseek(fd, 0, PSP_SEEK_END);
-    sceIoLseek(fd, 0, PSP_SEEK_SET);
-    int ok = send_resp(s, size, RC_LEN_CHUNKED) == 0;
-    int n;
-    while (ok && (n = sceIoRead(fd, buf, sizeof(buf))) > 0)
-        ok = send_chunk(s, buf, n) == 0;
-    sceIoClose(fd);
-    if (ok) ok = send_chunk(s, NULL, 0) == 0;
-    return ok ? 0 : -1;
-}
-
-/* PUT: b = size; the bytes follow the path; status = bytes written */
-static int cmd_putfile(int s, const rc_req *q)
-{
-    char path[200], buf[1024];
-    if (recv_path(s, q, path, sizeof(path)) < 0) return -1;
-    SceUID fd = sceIoOpen(path, PSP_O_WRONLY | PSP_O_CREAT | PSP_O_TRUNC, 0777);
-    unsigned int left = q->b;
-    int written = 0;
-    while (left) {
-        int n = left > sizeof(buf) ? (int)sizeof(buf) : (int)left;
-        if (recv_all(s, buf, n, 30000) < 0) { if (fd >= 0) sceIoClose(fd); return -1; }
-        if (fd >= 0 && sceIoWrite(fd, buf, n) == n) written += n;
-        left -= n;
-    }
-    if (fd < 0) return send_resp(s, fd, 0);
-    sceIoClose(fd);
-    log_msg("put %s: %d bytes", path, written);
-    return send_resp(s, written == (int)q->b ? written : -4, 0);
-}
-
-/* DELETE: a file, or an empty folder; status = result of sceIoRemove / sceIoRmdir */
-static int cmd_delete(int s, const rc_req *q)
-{
-    char path[200];
-    if (recv_path(s, q, path, sizeof(path)) < 0) return -1;
-    int r = sceIoRemove(path);
-    if (r < 0) {
-        int r2 = sceIoRmdir(path);
-        if (r2 >= 0) r = r2;
-    }
-    log_msg("delete %s: %08X", path, r);
-    return send_resp(s, r, 0);
-}
-
-/* LIST: status = entries, then chunked text lines "D|F <size> <name>\n" */
-static SceIoDirent g_dent;
-static int cmd_list(int s, const rc_req *q)
-{
-    char path[200], line[300];
-    if (recv_path(s, q, path, sizeof(path)) < 0) return -1;
-    SceUID d = sceIoDopen(path);
-    if (d < 0) return send_resp(s, d, 0);
-    int ok = send_resp(s, 0, RC_LEN_CHUNKED) == 0;
-    for (;;) {
-        memset(&g_dent, 0, sizeof(g_dent));
-        if (!ok || sceIoDread(d, &g_dent) <= 0) break;
-        if (!strcmp(g_dent.d_name, ".") || !strcmp(g_dent.d_name, "..")) continue;
-        int n = snprintf(line, sizeof(line), "%c %u %s\n", FIO_S_ISDIR(g_dent.d_stat.st_mode) ? 'D' : 'F',
-                         (unsigned)g_dent.d_stat.st_size, g_dent.d_name);
-        if (n > (int)sizeof(line) - 1) n = sizeof(line) - 1;
-        ok = send_chunk(s, line, n) == 0;
-    }
-    sceIoDclose(d);
-    if (ok) ok = send_chunk(s, NULL, 0) == 0;
-    return ok ? 0 : -1;
-}
-
-static int cmd_mkdir(int s, const rc_req *q)
-{
-    char path[200];
-    if (recv_path(s, q, path, sizeof(path)) < 0) return -1;
-    int r = sceIoMkdir(path, 0777);
-    if (r == (int)0x80010011) r = 0;   /* already exists */
-    return send_resp(s, r, 0);
-}
-
-static int cmd_run(int s, const rc_req *q)
-{
-    char path[200];
-    if (recv_path(s, q, path, sizeof(path)) < 0) return -1;
-    int r = rcRun(path, q->b);
-    log_msg("run %s (%d): %08X", path, q->b, r);
-    return send_resp(s, r, 0);
-}
-
-/* INFO: key=value lines (battery, clocks, firmware, ARK, Memory Stick, memory) */
-static int cmd_info(int s)
-{
-    int v[RC_INFO_COUNT];
-    char t[512];
-    memset(v, 0, sizeof(v));
-    rcInfo(v, RC_INFO_COUNT);
-    /* Memory Stick space: devctl 0x02425818 fills cluster counts */
-    struct { u32 max_clusters, free_clusters, max_sectors, sector_size, sectors_per_cluster; } ms;
-    void *pms = &ms;
-    unsigned int ms_free_mb = 0, ms_total_mb = 0;
-    memset(&ms, 0, sizeof(ms));
-    if (sceIoDevctl("ms0:", 0x02425818, &pms, sizeof(pms), NULL, 0) >= 0) {
-        unsigned int cl_kb = ms.sector_size * ms.sectors_per_cluster / 1024;
-        ms_free_mb = ms.free_clusters / 1024 * cl_kb + (ms.free_clusters % 1024) * cl_kb / 1024;
-        ms_total_mb = ms.max_clusters / 1024 * cl_kb + (ms.max_clusters % 1024) * cl_kb / 1024;
-    }
-    int n = snprintf(t, sizeof(t),
-        "version=%s\nmode=%s\ngame=%s\nip=%s\nnet=%s\n"
-        "battery=%d%%\nbattery_minutes=%d\nbattery_mv=%d\nbattery_temp=%d\nbattery_present=%d\n"
-        "charging=%d\nac=%d\ncpu_mhz=%d\nbus_mhz=%d\nfirmware=%X\nhen_api=%X\nhen_api_minor=%X\napitype=%X\n"
-        "ms_free_mb=%u\nms_total_mb=%u\nram_free_kb=%u\n",
-        RC_VERSION, mode_name(), g_game, g_ip, g_shared ? "shared" : "own",
-        v[RC_INFO_BATT_PERCENT], v[RC_INFO_BATT_MINUTES], v[RC_INFO_BATT_MV], v[RC_INFO_BATT_TEMP],
-        v[RC_INFO_BATT_EXISTS], v[RC_INFO_CHARGING], v[RC_INFO_AC], v[RC_INFO_CPU_MHZ], v[RC_INFO_BUS_MHZ],
-        v[RC_INFO_FW], v[RC_INFO_HEN], v[RC_INFO_HEN_MINOR], v[RC_INFO_APITYPE],
-        ms_free_mb, ms_total_mb, (unsigned)(sceKernelMaxFreeMemSize() / 1024));
-    if (n > (int)sizeof(t) - 1) n = sizeof(t) - 1;
-    int r = send_resp(s, 0, n);
-    return r == 0 ? send_all(s, t, n) : r;
-}
-
-/* PS: modules, then threads, as text lines batched into chunks */
-static int cmd_ps(int s)
-{
-    char buf[1024], line[160];
-    int used = 0, kind, idx;
-    int ok = send_resp(s, 0, RC_LEN_CHUNKED) == 0;
-    for (kind = RC_PS_MODULES; ok && kind <= RC_PS_THREADS; kind++) {
-        for (idx = 0; ok; idx++) {
-            int n = rcPsItem(kind, idx, line, sizeof(line)), err = n < 0;
-            if (n == 0) break;
-            if (err) {
-                /* "E|kind|code": the PC shows it instead of an empty list */
-                log_msg("ps %d/%d: %08X", kind, idx, n);
-                n = snprintf(line, sizeof(line), "E|%d|%08X\n", kind, n);
-            }
-            if (used + n > (int)sizeof(buf)) {
-                ok = send_chunk(s, buf, used) == 0;
-                used = 0;
-            }
-            memcpy(buf + used, line, n);
-            used += n;
-            if (err) break;
-        }
-    }
-    if (ok && used) ok = send_chunk(s, buf, used) == 0;
-    if (ok) ok = send_chunk(s, NULL, 0) == 0;
-    return ok ? 0 : -1;
-}
-
-static int cmd_load(int s, const rc_req *q)
-{
-    char path[200];
-    if (recv_path(s, q, path, sizeof(path)) < 0) return -1;
-    int r = rcLoad(path, q->b);
-    log_msg("load %s (%d): %08X", path, q->b, r);
-    return send_resp(s, r, 0);
-}
-
-/* PAD: hold buttons until b ms from now and answer at once (live view sends it again while keys are down) */
-static int cmd_pad(int s, const rc_req *q)
-{
-    rcInput(q->a, q->b > RC_MAX_HOLD_MS ? RC_MAX_HOLD_MS : q->b, q->c);
-    return send_resp(s, 0, 0);
-}
-
-static int cmd_input(int s, const rc_req *q)
-{
-    unsigned int ms = q->b > RC_MAX_HOLD_MS ? RC_MAX_HOLD_MS : q->b;
-    rcInput(q->a, ms, q->c);
-    /* the program shuts the network down: release and drop the client (no answer) */
-    if (ms && nap(ms)) { rcInput(0, 0, 0); return -1; }
-    rcInput(0, 0, 0);
-    sceKernelDelayThread(RELEASE_GAP_MS * 1000);  /* let the game see the release */
-    return send_resp(s, 0, 0);
-}
-
-/* FPS: a = window ms; payload flips, vblanks, elapsed us */
-static int cmd_fps(int s, const rc_req *q)
-{
-    int v[3] = { 0, 0, 0 };
-    int r = rcFps((int)(q->a ? q->a : 1000), v);
-    if (r < 0) return send_resp(s, r, 0);
-    r = send_resp(s, 0, sizeof(v));
-    return r == 0 ? send_all(s, v, sizeof(v)) : r;
-}
+#include "cmds.c"
 
 static void serve_client(int c)
 {
     rc_req q;
+    g_client = c;
     for (;;) {
         if (g_shared) {
             /* the program may take its network down: check each second, let go at once */
@@ -1010,36 +774,8 @@ static void serve_client(int c)
             if (ready <= 0) break;
         }
         if (recv_all(c, &q, sizeof(q), 30000) < 0) break;
-        if (q.magic != RC_REQ_MAGIC) { send_resp(c, -2, 0); break; }
-        int r = 0;
-        switch (q.cmd) {
-        case RC_CMD_PING: {
-            char t[200];
-            int n = info_text(t, sizeof(t));
-            rcPowerTick();
-            r = send_resp(c, 0, n);
-            if (r == 0) r = send_all(c, t, n);
-            break;
-        }
-        case RC_CMD_SHOT:  r = cmd_shot(c, &q); break;
-        case RC_CMD_INPUT: r = cmd_input(c, &q); break;
-        case RC_CMD_HOME:  r = send_resp(c, rcHome(), 0); break;
-        case RC_CMD_EXIT:  r = send_resp(c, rcExitGame(), 0); break;
-        case RC_CMD_GETFILE: r = cmd_getfile(c, &q); break;
-        case RC_CMD_PUTFILE: r = cmd_putfile(c, &q); break;
-        case RC_CMD_DELETE:  r = cmd_delete(c, &q); break;
-        case RC_CMD_LIST:    r = cmd_list(c, &q); break;
-        case RC_CMD_MKDIR:   r = cmd_mkdir(c, &q); break;
-        case RC_CMD_INFO:    r = cmd_info(c); break;
-        case RC_CMD_REBOOT:  r = send_resp(c, rcReboot(q.a), 0); break;
-        case RC_CMD_RUN:     r = cmd_run(c, &q); break;
-        case RC_CMD_SCREEN:  r = send_resp(c, rcScreen(q.a), 0); break;
-        case RC_CMD_PS:      r = cmd_ps(c); break;
-        case RC_CMD_LOAD:    r = cmd_load(c, &q); break;
-        case RC_CMD_PAD:     r = cmd_pad(c, &q); break;
-        case RC_CMD_FPS:     r = cmd_fps(c, &q); break;
-        default:           r = send_resp(c, -1, 0); break;
-        }
+        if (q.magic != RC_REQ_MAGIC) { send_resp(-2, 0); break; }
+        int r = cmd_dispatch(&q);
         if (r < 0) break;
     }
     rcInput(0, 0, 0);
@@ -1101,8 +837,8 @@ static void answer_discovery(int u)
     socklen_t fl = sizeof(from);
     int n = (int)sceNetInetRecvfrom(u, buf, sizeof(buf) - 1, 0, (struct sockaddr *)&from, &fl);
     if (n >= 6 && !memcmp(buf, "RCFIND", 6)) {
-        char t[200];
-        int k = info_text(t, sizeof(t));
+        char t[240];
+        int k = cmd_status_text(t, sizeof(t));
         sceNetInetSendto(u, t, k, 0, (struct sockaddr *)&from, fl);
     }
 }
@@ -1113,7 +849,7 @@ static int server_thread(SceSize args, void *argp)
     g_rc_thid = sceKernelGetThreadId();
     read_config();
     if (g_in_game == 1) read_game_id();
-    log_msg("start: mode=%s game=%s partition=%d wifi=%d port=%d free=%uKB", mode_name(),
+    log_msg("start: mode=%s game=%s partition=%d wifi=%d port=%d free=%uKB", cmd_mode(),
             g_game, g_partition, cfg.wifi, cfg.port, (unsigned)(sceKernelMaxFreeMemSize() / 1024));
 
     /*
@@ -1159,6 +895,7 @@ static int server_thread(SceSize args, void *argp)
             continue;
         }
         log_msg("listening on %s:%d", g_ip, cfg.port);
+        rcSetNet(g_ip, g_shared);
         int poll_errors = 0;
         while (!g_leaving && (g_hooked ? shared_up() : wifi_up())) {
             SceNetInetPollfd p[2];
@@ -1188,6 +925,7 @@ static int server_thread(SceSize args, void *argp)
         }
         sceNetInetClose(l);
         if (u >= 0) sceNetInetClose(u);
+        rcSetNet("?", g_shared);
         if (!g_leaving) {
             log_msg(g_shared ? "wifi gone, waiting for the program" : "wifi lost, reconnecting");
             /*
@@ -1241,7 +979,7 @@ int module_start(SceSize args, void *argp)
         }
         if (a[0]) strncpy(g_dir, a, sizeof(g_dir) - 1);
     }
-    snprintf(g_log, sizeof(g_log), "%sremotectrl.log", g_dir);
+    snprintf(g_log, sizeof(g_log), "%spspdb.log", g_dir);
     SceUID th = sceKernelCreateThread("rc_net", server_thread, cfg.priority, 0x2000, 0, NULL);
     if (th >= 0) sceKernelStartThread(th, 0, NULL);
     return 0;

@@ -1,43 +1,50 @@
-"""PSP remote control from the PC (talks to the RemoteControl plugin over Wi-Fi).
+"""PSP Debug Bridge (pspdb): drive a PSP from the PC through the pspdb plugin,
+over USB (libusb/WinUSB) or Wi-Fi.
 
-Usage (python -X utf8 psp.py ...):
-  psp ping                      info from the PSP (mode, game, free memory)
-  psp find                      find the PSP on the LAN (UDP broadcast)
-  psp shot [file.png]           screenshot -> shots/latest.png (prints the path)
-  psp press X [down down ...]   short presses, one after another (default 300 ms; use --ms 100 in the XMB)
-  psp press L+R                 several buttons at once
-  psp hold R 2000               hold for N ms
-  psp stick 0 -1 500            analog stick x y (-1..1) for N ms (up = -1)
-  psp home                      HOME menu (in a game; close it with psp press o)
-  psp exit                      quit the game to the XMB (plugin answers again after ~1.5 min)
-  psp release                   release everything
-  psp get PSP_PATH [file]       copy a file from the PSP (e.g. ms0:/SEPLUGINS/RemoteControl/remotectrl.log)
-  psp put file PSP_PATH         copy a file to the PSP (re-read and compared)
-  psp log [N]                   last N lines of the plugin log (default 40)
-  psp put folder PSP_DIR        copy a whole folder (PSP_DIR is created; same-size files skipped)
-  psp mkdir PSP_DIR             create a folder (and its parents)
-  psp info                      battery, clocks, firmware/ARK, free space
-  psp battery [N]               battery log (plugin writes it every minute): last N lines,
+Usage (python -X utf8 pspdb.py ...):
+  pspdb ping                    info from the PSP (mode, game, link, free memory)
+  pspdb find                    find the PSP on the LAN (UDP broadcast)
+  pspdb shot [file.png]         screenshot -> shots/latest.png (prints the path)
+  pspdb press X [down ...]      short presses, one after another (default 300 ms; use --ms 100 in the XMB)
+  pspdb press L+R               several buttons at once
+  pspdb hold R 2000             hold for N ms
+  pspdb stick 0 -1 500          analog stick x y (-1..1) for N ms (up = -1)
+  pspdb home                    HOME menu (in a game; close it with pspdb press o)
+  pspdb exit                    quit the game to the XMB (plugin answers again after ~1.5 min)
+  pspdb release                 release everything
+  pspdb get PSP_PATH [file]     copy a file from the PSP (e.g. ms0:/SEPLUGINS/pspdb/pspdb.log)
+  pspdb put file PSP_PATH       copy a file to the PSP (re-read and compared)
+  pspdb log [N]                 last N lines of the plugin log (default 40)
+  pspdb put folder PSP_DIR      copy a whole folder (PSP_DIR is created; same-size files skipped)
+  pspdb mkdir PSP_DIR           create a folder (and its parents)
+  pspdb info                    battery, clocks, firmware/ARK, free space
+  pspdb battery [N]             battery log (plugin writes it every minute): last N lines,
                                 drain rate; full log -> battery/battery.csv
-  psp screen on|off             backlight on/off, Wi-Fi stays on (instead of sleep: no wake-on-LAN on PSP)
-  psp wait [S]                  wait until the plugin answers (after reboot/run), max S s (120)
-  psp reboot [xmb|cold|off]     back to the XMB (default) / full reboot / power off
-  psp run PSP_PATH              start an EBOOT.PBP (homebrew) or .ISO/.CSO; answers again after the reboot
-  psp plugins [on|off NAME]     list ARK plugins, or switch the lines whose path contains NAME
-  psp settings [on|off NAME]    the same for ARK settings (ARK_01234/SETTINGS.TXT)
-  psp ls PSP_DIR                list a folder (D/F, size, name)
-  psp rm PSP_PATH [...]         delete files or empty folders; a name may end in * (e.g. ms0:/*.H2W)
-  psp ps [m|t] [TEXT]           loaded modules (m) and threads (t); TEXT filters by name
-  psp load PSP_PATH.prx         load and start a .prx from the Memory Stick (no reboot)
-  psp load PSP_PATH.prx stop    stop and unload it (only modules loaded with psp load)
-  psp view [full] [N]           live picture in a window (half size frames; full = 480x272, slower);
+  pspdb screen on|off           backlight on/off, links stay up (instead of sleep: no wake-on-LAN on PSP)
+  pspdb wait [S]                wait until the plugin answers (after reboot/run), max S s (120)
+  pspdb reboot [xmb|cold|off]   back to the XMB (default) / full reboot / power off
+  pspdb run PSP_PATH            start an EBOOT.PBP (homebrew) or .ISO/.CSO; answers again after the reboot
+  pspdb plugins [on|off NAME]   list ARK plugins, or switch the lines whose path contains NAME
+  pspdb settings [on|off NAME]  the same for ARK settings (ARK_01234/SETTINGS.TXT)
+  pspdb ls PSP_DIR              list a folder (D/F, size, name)
+  pspdb rm PSP_PATH [...]       delete files or empty folders; a name may end in * (e.g. ms0:/*.H2W)
+  pspdb ps [m|t] [TEXT]         loaded modules (m) and threads (t); TEXT filters by name
+  pspdb load PSP_PATH.prx       load and start a .prx from the Memory Stick (no reboot)
+  pspdb load PSP_PATH.prx stop  stop and unload it (only modules loaded with pspdb load)
+  pspdb view [full] [N]         live picture in a window (half size frames; full = 480x272, slower);
                                 keys held in the window are held on the PSP; N = quit after N frames
-  psp fps [S]                   frame rate on the PSP, measured over S seconds (default 1, max 10)
-  psp script FILE               run psp commands from a file, one per line; # starts a comment;
+  pspdb fps [S]                 frame rate on the PSP, measured over S seconds (default 1, max 10)
+  pspdb usb storage             XMB only: the Memory Stick becomes a USB drive on the PC
+                                (the debug link is off meanwhile; file commands are refused)
+  pspdb usb back                back to the debug link (goes over Wi-Fi; unplugging the cable works too)
+  pspdb script FILE             run pspdb commands from a file, one per line; # starts a comment;
                                 stops at the first error. Also: sleep S (seconds, may be 0.5)
 
-Options: --ip A.B.C.D (else PSP_IP env, else last known address, else discovery),
+Options: --usb / --wifi (default: USB if the PSP is plugged in, else Wi-Fi),
+         --ip A.B.C.D (else PSP_IP env, else last known address, else discovery),
          --ms N (press length, default 300).
+USB needs: pip install pyusb libusb-package, and the WinUSB driver for
+054C:01CE installed once with Zadig (Windows).
 Buttons: x o s t (or cross circle square triangle, ✕ ○ □ △), l r start select,
          up down left right, home, note, screen, volup voldown.
 """
@@ -60,12 +67,22 @@ RESP_MAGIC = 0x31525250
 CHUNKED = 0xFFFFFFFF
 CMD_PING, CMD_SHOT, CMD_INPUT, CMD_HOME, CMD_EXIT, CMD_GETFILE, CMD_PUTFILE = 1, 2, 3, 4, 5, 6, 7
 CMD_DELETE, CMD_LIST, CMD_MKDIR, CMD_INFO, CMD_REBOOT, CMD_RUN, CMD_SCREEN = 8, 9, 10, 11, 12, 13, 14
-CMD_PS, CMD_LOAD, CMD_PAD, CMD_FPS = 15, 16, 17, 18
+CMD_PS, CMD_LOAD, CMD_PAD, CMD_FPS, CMD_USB = 15, 16, 17, 18, 19
+USB_LINK, USB_STORAGE = 0, 1
+USB_ERRORS = {-1: "bad mode", -2: "storage mode works in the XMB only (quit the game first)",
+              -3: "the plugin's USB is off (usb=0 in pspdb.ini, or it failed to start: see pspdb log)",
+              -4: "no USB cable in the PSP",
+              -5: "the XMB's own USB Connection is on: leave it on the PSP first"}
+ERR_BUSY, ERR_STORAGE = -20, -21
+USB_VID, USB_PID = 0x054C, 0x01CE
+USB_EP_IN, USB_EP_OUT, USB_PACKET = 0x81, 0x02, 64
+USB_REQ_RESET, USB_RESET_ACK = 1, -30
+USB_WRITE_PIECE = 64 * 1024
 LOAD_START, LOAD_STOP = 0, 1
 LOAD_ERRORS = {
     -2: "path empty or too long", -3: "an earlier load/stop is still running",
-    -4: "already loaded (stop it first)", -5: "not loaded by psp load (only those can be stopped)",
-    -6: "too many modules loaded with psp load (8)", -7: "module_start/stop still running after 10 s",
+    -4: "already loaded (stop it first)", -5: "not loaded by pspdb load (only those can be stopped)",
+    -6: "too many modules loaded with pspdb load (8)", -7: "module_start/stop still running after 10 s",
     # system codes: pspkerror.h
     0x80010002: "no such file", 0x800200D9: "not enough memory", 0x80020190: "not enough memory",
     0x8002012C: "link error", 0x8002012D: "not a valid module", 0x8002012E: "unknown module",
@@ -80,11 +97,12 @@ REBOOT_MODES = {"xmb": 0, "cold": 1, "off": 2}
 RUN_EBOOT, RUN_ISO = 0, 1
 PLUGINS_TXT = "ms0:/SEPLUGINS/PLUGINS.TXT"
 SETTINGS_TXT = "ms0:/PSP/SAVEDATA/ARK_01234/SETTINGS.TXT"  # ARK keeps it in its savedata
-PLUGIN_LOG = "ms0:/SEPLUGINS/RemoteControl/remotectrl.log"
-BATTERY_CSV = "ms0:/SEPLUGINS/RemoteControl/battery.csv"
+PLUGIN_LOG = "ms0:/SEPLUGINS/pspdb/pspdb.log"
+BATTERY_CSV = "ms0:/SEPLUGINS/pspdb/battery.csv"
 
 HERE = Path(__file__).resolve().parent
-STATE_FILE = HERE / "psp.json"
+STATE_FILE = HERE / "pspdb.json"
+OLD_STATE_FILE = HERE / "psp.json"   # 1.x name
 SHOTS = HERE.parent / "shots"
 
 BUTTONS = {
@@ -109,6 +127,10 @@ class PspError(Exception):
     pass
 
 
+class StorageMode(PspError):
+    """Refused: the Memory Stick is the PC's (not worth retrying)."""
+
+
 def parse_buttons(spec: str) -> int:
     mask = 0
     for part in spec.replace(",", "+").split("+"):
@@ -125,17 +147,29 @@ def parse_buttons(spec: str) -> int:
 # ---------------------------------------------------------------- address
 
 def load_state() -> dict:
-    try:
-        return json.loads(STATE_FILE.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return {}
+    for path in (STATE_FILE, OLD_STATE_FILE):
+        try:
+            return json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+    return {}
+
+
+def save_state(key: str, value: object) -> None:
+    st = load_state()
+    if st.get(key) != value:
+        if value is None:
+            st.pop(key, None)
+        else:
+            st[key] = value
+        try:
+            STATE_FILE.write_text(json.dumps(st), encoding="utf-8")
+        except OSError:
+            pass
 
 
 def save_ip(ip: str) -> None:
-    st = load_state()
-    if st.get("ip") != ip:
-        st["ip"] = ip
-        STATE_FILE.write_text(json.dumps(st), encoding="utf-8")
+    save_state("ip", ip)
 
 
 def broadcast_addrs() -> list[str]:
@@ -178,48 +212,23 @@ def discover(timeout: float = 3.0) -> list[tuple[str, str]]:
     return list(found.items())
 
 
-# ---------------------------------------------------------------- connection
+# ---------------------------------------------------------------- links
 
-class Psp:
-    def __init__(self, ip: str | None):
-        self.explicit = ip or os.environ.get("PSP_IP")
-        self.ip = self.explicit or load_state().get("ip")
-        self.sock: socket.socket | None = None
-        self.last_io = 0.0
-        self.left_at: float | None = None   # when reboot/run/exit was sent
+class TcpLink:
+    """Wi-Fi: one TCP connection to the plugin's server."""
+    kind = "wifi"
+    idle_limit = 25.0   # the PSP drops a client after 30 s without a request
 
-    def connect(self) -> None:
-        last: Exception | None = None
-        if not self.ip:
-            hits = discover()
-            if not hits:
-                raise PspError("PSP not found on the LAN (UDP broadcast); pass --ip or set PSP_IP")
-            self.ip = hits[0][0]
-        for attempt in range(4):
-            try:
-                s = socket.create_connection((self.ip, TCP_PORT), timeout=6)
-                s.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
-                s.settimeout(40)
-                self.sock = s
-                save_ip(self.ip)
-                return
-            except OSError as e:
-                last = e
-                if attempt == 1 and not self.explicit:
-                    hits = discover()
-                    if hits:
-                        self.ip = hits[0][0]
-                time.sleep(1)
-        raise PspError(f"no connection to PSP {self.ip}:{TCP_PORT}: {last}. "
-                       "Is the PSP on, Wi-Fi switch on, auto-sleep off, plugin loaded?")
+    def __init__(self, ip: str):
+        s = socket.create_connection((ip, TCP_PORT), timeout=6)
+        s.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+        s.settimeout(40)
+        self.sock = s
 
-    def close(self) -> None:
-        if self.sock:
-            self.sock.close()
-            self.sock = None
+    def send(self, data: bytes) -> None:
+        self.sock.sendall(data)
 
-    def _recv(self, n: int) -> bytes:
-        assert self.sock
+    def recv(self, n: int) -> bytes:
         buf = bytearray()
         while len(buf) < n:
             part = self.sock.recv(n - len(buf))
@@ -228,18 +237,225 @@ class Psp:
             buf += part
         return bytes(buf)
 
-    def request(self, cmd: int, a: int = 0, b: int = 0, c: int = 0, extra: bytes = b"") -> tuple[int, bytes]:
-        # the PSP drops a client after 30 s without a request (e.g. a long sleep in a script)
-        if self.sock and time.monotonic() - self.last_io > 25:
-            self.close()
-        if not self.sock:
-            self.connect()
-        assert self.sock
-        self.sock.sendall(struct.pack("<5I", REQ_MAGIC, cmd, a, b, c) + extra)
+    def close(self) -> None:
+        self.sock.close()
+
+
+class UsbUnavailable(Exception):
+    """No USB link: the reason, for the error message (or a quiet fall back to Wi-Fi)."""
+
+    def __init__(self, msg: str, plugged: bool = False):
+        super().__init__(msg)
+        self.plugged = plugged   # the PSP is on the cable, but we cannot use it
+
+
+def _usb_backend():
+    try:
+        import usb.core  # noqa: F401
+    except ImportError:
+        raise UsbUnavailable("USB needs pyusb: pip install pyusb libusb-package")
+    try:
+        import libusb_package
+        return libusb_package.get_libusb1_backend()
+    except ImportError:
+        return None          # pyusb finds a libusb-1.0 of its own (or says it cannot)
+
+
+def usb_present() -> bool:
+    """The pspdb USB device is on the bus (driver or not)."""
+    try:
+        import usb.core
+        return usb.core.find(idVendor=USB_VID, idProduct=USB_PID, backend=_usb_backend()) is not None
+    except Exception:
+        return False
+
+
+class UsbLink:
+    """USB: the plugin's own device, bulk OUT 0x02 / IN 0x81 (one stream each way)."""
+    kind = "usb"
+    idle_limit = None
+
+    def __init__(self) -> None:
+        import usb.core
+        import usb.util
         try:
-            return self._reply()
+            dev = usb.core.find(idVendor=USB_VID, idProduct=USB_PID, backend=_usb_backend())
+        except usb.core.NoBackendError:
+            raise UsbUnavailable("no libusb found: pip install libusb-package")
+        if dev is None:
+            raise UsbUnavailable("PSP not found on USB (cable in? pspdb plugin loaded? usb=1 in pspdb.ini?)")
+        try:
+            # Windows (WinUSB) and Linux configure the device themselves; a SET_CONFIGURATION
+            # on every run would make the PSP drop and re-arm its endpoints (a reconnect)
+            try:
+                configured = dev.get_active_configuration() is not None
+            except usb.core.USBError:
+                configured = False
+            if not configured:
+                dev.set_configuration()
+            usb.util.claim_interface(dev, 0)
+        except (NotImplementedError, usb.core.USBError, ValueError) as e:
+            raise UsbUnavailable(
+                f"the PSP is on USB but cannot be opened ({e}). Install the WinUSB driver for "
+                f"{USB_VID:04X}:{USB_PID:04X} with Zadig (Options, List All Devices, pick that USB ID): https://zadig.akeo.ie", plugged=True)
+        self.dev = dev
+        self.usb = usb
+        self.buf = bytearray()
+        try:
+            self._new_session()
+        except BaseException:
+            self.close()
+            raise
+
+    def _new_session(self) -> None:
+        """The USB stream outlives a PC tool: one killed halfway may have left a
+        request or a reply half done. Ask the PSP to drop all that (a vendor
+        request), then skip what it still sends up to its acknowledgement."""
+        usb = self.usb
+        session = int.from_bytes(os.urandom(2), "little") or 1
+        try:
+            self.dev.ctrl_transfer(0x41, USB_REQ_RESET, session, 0, None, timeout=2000)
+        except usb.core.USBError as e:
+            raise PspError(f"the PSP does not take a new USB session ({e}); plug the cable in again")
+        # the ack carries our session number: one left over from an earlier run is skipped
+        ack = struct.pack("<IiI", RESP_MAGIC, USB_RESET_ACK, session)
+        got = bytearray()
+        end = time.monotonic() + 8      # a button hold or a file write may finish first
+        while time.monotonic() < end:
+            try:
+                got += bytes(self.dev.read(USB_EP_IN, 65536, timeout=500))
+            except usb.core.USBTimeoutError:
+                continue
+            except usb.core.USBError as e:
+                raise PspError(f"USB read failed: {e}")
+            i = got.find(ack)
+            if i >= 0:
+                self.buf = got[i + len(ack):]
+                return
+        raise PspError("the PSP does not answer on USB (no reply to a new session in 8 s)")
+
+    def send(self, data: bytes) -> None:
+        # no transfer may end on a 64-byte boundary (that would need a zero-length packet):
+        # the last byte goes on its own
+        if len(data) % USB_PACKET == 0:
+            self._write(data[:-1])
+            data = data[-1:]
+        self._write(data)
+
+    def _write(self, data: bytes) -> None:
+        # in pieces: the timeout is per transfer, and a big file goes at the Memory Stick's pace
+        pos = 0
+        while pos < len(data):
+            try:
+                pos += self.dev.write(USB_EP_OUT, data[pos:pos + USB_WRITE_PIECE], timeout=10000)
+            except self.usb.core.USBError as e:
+                raise PspError(f"USB write failed: {e}")
+
+    def recv(self, n: int) -> bytes:
+        while len(self.buf) < n:
+            try:
+                part = self.dev.read(USB_EP_IN, 65536, timeout=40000)
+            except self.usb.core.USBTimeoutError:
+                raise PspError("no answer from the PSP over USB in 40 s")
+            except self.usb.core.USBError as e:
+                raise PspError(f"USB read failed: {e}")
+            self.buf += bytes(part)
+        out = bytes(self.buf[:n])
+        del self.buf[:n]
+        return out
+
+    def close(self) -> None:
+        try:
+            self.usb.util.dispose_resources(self.dev)
+        except Exception:
+            pass
+
+
+# ---------------------------------------------------------------- connection
+
+class Psp:
+    def __init__(self, ip: str | None, link: str = "auto"):
+        self.explicit = ip or os.environ.get("PSP_IP")
+        self.ip = self.explicit or load_state().get("ip")
+        self.want = "wifi" if ip and link == "auto" else link   # --ip alone means Wi-Fi
+        self.link: TcpLink | UsbLink | None = None
+        self.last_io = 0.0
+        # when reboot/run/exit was sent (wall clock: `pspdb wait` is often a run of its own)
+        left = load_state().get("left_at")
+        self.left_at: float | None = left if isinstance(left, (int, float)) and 0 <= time.time() - left < 60 else None
+        self.warned = False
+
+    def connect(self) -> None:
+        if self.want in ("usb", "auto"):
+            try:
+                self.link = UsbLink()
+                return
+            except UsbUnavailable as e:
+                if self.want == "usb":
+                    raise PspError(str(e))
+                if e.plugged and not self.warned:
+                    print(f"note: {e}; using Wi-Fi", file=sys.stderr)
+                    self.warned = True
+        self.link = self._connect_tcp()
+
+    def _connect_tcp(self) -> TcpLink:
+        last: Exception | None = None
+        if not self.ip:
+            hits = discover()
+            if not hits:
+                raise PspError("PSP not found on USB or on the LAN (UDP broadcast); pass --ip or set PSP_IP"
+                               if self.want == "auto" else
+                               "PSP not found on the LAN (UDP broadcast); pass --ip or set PSP_IP")
+            self.ip = hits[0][0]
+        for attempt in range(4):
+            try:
+                link = TcpLink(self.ip)
+                save_ip(self.ip)
+                return link
+            except OSError as e:
+                last = e
+                if attempt == 1 and not self.explicit:
+                    hits = discover()
+                    if hits:
+                        self.ip = hits[0][0]
+                time.sleep(1)
+        raise PspError(f"no connection to PSP {self.ip}:{TCP_PORT}: {last}. "
+                       "Is the PSP on, Wi-Fi switch on, auto-sleep off, plugin loaded?"
+                       + (" (and not on USB)" if self.want == "auto" else ""))
+
+    def close(self) -> None:
+        if self.link:
+            self.link.close()
+            self.link = None
+
+    def _recv(self, n: int) -> bytes:
+        assert self.link
+        return self.link.recv(n)
+
+    def request(self, cmd: int, a: int = 0, b: int = 0, c: int = 0, extra: bytes = b"") -> tuple[int, bytes]:
+        # Wi-Fi: the PSP drops a client after 30 s without a request (e.g. a long sleep in a script)
+        if self.link and self.link.idle_limit and time.monotonic() - self.last_io > self.link.idle_limit:
+            self.close()
+        if not self.link:
+            self.connect()
+        assert self.link
+        try:
+            self.link.send(struct.pack("<5I", REQ_MAGIC, cmd, a, b, c) + extra)
+        except (OSError, PspError):
+            self.close()        # half a request is out: this stream is out of step now
+            raise
+        try:
+            st, data = self._reply()
+        except (OSError, PspError):
+            self.close()        # a reply left half read would answer the next request
+            raise
         finally:
             self.last_io = time.monotonic()
+        if st == ERR_BUSY:
+            raise PspError("the PSP is busy with a command from the other link (USB or Wi-Fi); try again")
+        if st == ERR_STORAGE:
+            raise StorageMode("the Memory Stick is the PC's now (USB storage mode): `pspdb usb back` first")
+        return st, data
 
     def _reply(self) -> tuple[int, bytes]:
         magic, status, length = struct.unpack("<IiI", self._recv(12))
@@ -260,6 +476,8 @@ class Psp:
         for attempt in range(3):
             try:
                 return self.request(cmd, *args)
+            except StorageMode:
+                raise
             except (OSError, PspError):
                 self.close()
                 if attempt == 2:
@@ -493,14 +711,14 @@ def ark_cmd(p: "Psp", path: str, args: list[str]) -> None:
     new, changed = ark_toggle(text, args[1], args[0])
     if not changed:
         raise PspError(f"no line contains {args[1]!r}")
-    if args[0] == "off" and not force and any("remotectrl" in line.lower() for line in changed):
-        raise PspError("that switches off RemoteControl itself: no remote access after a reboot "
+    if args[0] == "off" and not force and any("pspdb" in line.lower() for line in changed):
+        raise PspError("that switches off pspdb itself: no remote access after a reboot "
                        "(add the word force if you mean it)")
     if new != text:
         p.put_file(new.encode("utf-8", "surrogateescape"), path)
     for line in changed:
         print(line)
-    print("takes effect after `psp reboot`")
+    print("takes effect after `pspdb reboot`")
 
 
 _RGB_LUT: dict[int, list[bytes]] = {}
@@ -776,8 +994,12 @@ def press_or_home(p: "Psp", mask: int, ms: int) -> None:
 
 
 def make_parser() -> argparse.ArgumentParser:
-    ap = argparse.ArgumentParser(prog="psp", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap = argparse.ArgumentParser(prog="pspdb", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--ip")
+    g = ap.add_mutually_exclusive_group()
+    g.add_argument("--usb", dest="link", action="store_const", const="usb", help="USB only")
+    g.add_argument("--wifi", dest="link", action="store_const", const="wifi", help="Wi-Fi only")
+    ap.set_defaults(link="auto")
     ap.add_argument("--ms", type=int, default=300, help="press length, ms (games miss shorter ones)")
     ap.add_argument("cmd")
     ap.add_argument("args", nargs="*")
@@ -842,8 +1064,8 @@ def run_script(p: "Psp", path: Path, ms: int) -> None:
             o = ap.parse_args(words)
         except SystemExit:
             raise PspError(f"{where}: cannot parse the line")
-        if o.ip:
-            raise PspError(f"{where}: --ip is not allowed inside a script (give it to psp script)")
+        if o.ip or o.link != "auto":
+            raise PspError(f"{where}: --ip/--usb/--wifi are not allowed inside a script (give them to pspdb script)")
         if o.cmd in ("script", "find"):
             raise PspError(f"{where}: {o.cmd} cannot run inside a script")
         try:
@@ -869,18 +1091,18 @@ def command(p: "Psp", cmd: str, args: list[str], ms: int) -> int:
         print(f"{path} ({time.monotonic() - t:.1f} s)")
     elif cmd == "press":
         if not args:
-            raise PspError("press what? e.g. psp press x")
+            raise PspError("press what? e.g. pspdb press x")
         for spec in args:
             press_or_home(p, parse_buttons(spec), ms)
         print("ok")
     elif cmd == "hold":
         if len(args) != 2:
-            raise PspError("usage: psp hold BUTTON MS")
+            raise PspError("usage: pspdb hold BUTTON MS")
         press_or_home(p, parse_buttons(args[0]), int(args[1]))
         print("ok")
     elif cmd == "stick":
         if len(args) != 3:
-            raise PspError("usage: psp stick X Y MS   (X, Y from -1 to 1)")
+            raise PspError("usage: pspdb stick X Y MS   (X, Y from -1 to 1)")
         x, y = stick_value(args[0]), stick_value(args[1])
         p.input(0, int(args[2]), x | (y << 8) | (1 << 16))
         print("ok")
@@ -889,14 +1111,14 @@ def command(p: "Psp", cmd: str, args: list[str], ms: int) -> int:
         print("ok")
     elif cmd == "get":
         if not args:
-            raise PspError("usage: psp get PSP_PATH [file]")
+            raise PspError("usage: pspdb get PSP_PATH [file]")
         data = p.get_file(args[0])
         out = Path(args[1]) if len(args) > 1 else Path(args[0].rsplit("/", 1)[-1])
         out.write_bytes(data)
         print(f"{out} ({len(data)} bytes)")
     elif cmd == "put":
         if len(args) != 2:
-            raise PspError("usage: psp put file|folder PSP_PATH")
+            raise PspError("usage: pspdb put file|folder PSP_PATH")
         src = Path(args[0])
         if src.is_dir():
             t = time.monotonic()
@@ -908,7 +1130,7 @@ def command(p: "Psp", cmd: str, args: list[str], ms: int) -> int:
             print(f"verify: OK {len(data)}")
     elif cmd == "screen":
         if len(args) != 1 or args[0] not in ("on", "off"):
-            raise PspError("usage: psp screen on|off")
+            raise PspError("usage: pspdb screen on|off")
         st, _ = p.request(CMD_SCREEN, 1 if args[0] == "on" else 0)
         if st < 0:
             raise PspError("screen control not available on this firmware")
@@ -917,7 +1139,7 @@ def command(p: "Psp", cmd: str, args: list[str], ms: int) -> int:
         wait_cmd(p, float(args[0]) if args else 120)
     elif cmd == "mkdir":
         if len(args) != 1:
-            raise PspError("usage: psp mkdir PSP_DIR")
+            raise PspError("usage: pspdb mkdir PSP_DIR")
         p.mkdir(args[0])
         print("ok")
     elif cmd == "info":
@@ -926,7 +1148,7 @@ def command(p: "Psp", cmd: str, args: list[str], ms: int) -> int:
     elif cmd == "battery":
         last = int(args[0]) if args else 15
         if not any(name == "battery.csv" for _, _, name in p.list_dir(BATTERY_CSV.rsplit("/", 1)[0])):
-            raise PspError("no battery log on the PSP yet (battery_log=0 in remotectrl.ini, "
+            raise PspError("no battery log on the PSP yet (battery_log=0 in pspdb.ini, "
                            "or the plugin has not run a minute since the update)")
         data = p.get_file(BATTERY_CSV)
         local = Path(__file__).resolve().parent.parent / "battery" / "battery.csv"
@@ -937,14 +1159,14 @@ def command(p: "Psp", cmd: str, args: list[str], ms: int) -> int:
     elif cmd == "reboot":
         mode = args[0] if args else "xmb"
         if mode not in REBOOT_MODES:
-            raise PspError("usage: psp reboot [xmb|cold|off]")
+            raise PspError("usage: pspdb reboot [xmb|cold|off]")
         p.reboot(mode)
         print({"xmb": "ok, back in the XMB; the plugin answers again in ~1 min",
                "cold": "ok, rebooting; the plugin answers again in ~1 min",
                "off": "ok, powering off"}[mode])
     elif cmd == "run":
         if len(args) != 1:
-            raise PspError("usage: psp run PSP_PATH (EBOOT.PBP, .iso or .cso)")
+            raise PspError("usage: pspdb run PSP_PATH (EBOOT.PBP, .iso or .cso)")
         p.run(args[0])
         print("ok, starting")
     elif cmd == "plugins":
@@ -957,12 +1179,12 @@ def command(p: "Psp", cmd: str, args: list[str], ms: int) -> int:
         print("\n".join(text.splitlines()[-n:]))
     elif cmd == "ls":
         if len(args) != 1:
-            raise PspError("usage: psp ls PSP_DIR")
+            raise PspError("usage: pspdb ls PSP_DIR")
         for is_dir, size, name in sorted(p.list_dir(args[0]), key=lambda e: (not e[0], e[2].lower())):
             print(f"{'D' if is_dir else 'F'} {size:>11} {name}")
     elif cmd == "rm":
         if not args:
-            raise PspError("usage: psp rm PSP_PATH [...]")
+            raise PspError("usage: pspdb rm PSP_PATH [...]")
         for spec in args:
             folder, _, pattern = spec.rpartition("/")
             folder = folder or "ms0:"
@@ -984,7 +1206,7 @@ def command(p: "Psp", cmd: str, args: list[str], ms: int) -> int:
         print("\n".join(ps_text(*p.ps(), which, flt)))
     elif cmd == "load":
         if not args or len(args) > 2 or (len(args) == 2 and args[1] != "stop"):
-            raise PspError("usage: psp load PSP_PATH.prx [stop]")
+            raise PspError("usage: pspdb load PSP_PATH.prx [stop]")
         if not args[0].lower().endswith(".prx"):
             raise PspError("load: only .prx files")
         stop = len(args) == 2
@@ -994,7 +1216,7 @@ def command(p: "Psp", cmd: str, args: list[str], ms: int) -> int:
         half = "full" not in args
         rest = [a for a in args if a != "full"]
         if len(rest) > 1 or (rest and not rest[0].isdigit()):
-            raise PspError("usage: psp view [full] [N]")
+            raise PspError("usage: pspdb view [full] [N]")
         view(p, half, int(rest[0]) if rest else 0)
     elif cmd == "home":
         st, _ = p.request(CMD_HOME)
@@ -1008,7 +1230,7 @@ def command(p: "Psp", cmd: str, args: list[str], ms: int) -> int:
         print("ok, back in the XMB in ~1.5 min" if st >= 0 else f"exit failed ({st}); in the XMB already?")
     elif cmd == "fps":
         if len(args) > 1:
-            raise PspError("usage: psp fps [SECONDS]")
+            raise PspError("usage: pspdb fps [SECONDS]")
         try:
             sec = float(args[0]) if args else 1.0
         except ValueError:
@@ -1018,37 +1240,75 @@ def command(p: "Psp", cmd: str, args: list[str], ms: int) -> int:
         fps, flips, vblanks, real = p.fps(sec)
         print(f"{fps:.1f} fps ({flips} frame changes in {vblanks} vblanks, {real:.2f} s)"
               + ("; 0 = still screen, or drawn in place without flipping buffers" if flips == 0 else ""))
+    elif cmd == "usb":
+        if len(args) != 1 or args[0] not in ("storage", "back"):
+            raise PspError("usage: pspdb usb storage|back")
+        mode = USB_STORAGE if args[0] == "storage" else USB_LINK
+        st, _ = p.request(CMD_USB, mode)
+        if st < 0:
+            raise PspError(f"usb {args[0]}: {USB_ERRORS.get(st, st)}")
+        if mode == USB_STORAGE:
+            print("ok: in a few seconds the Memory Stick shows up on the PC as a drive.\n"
+                  "Eject it on the PC, then `pspdb usb back` (over Wi-Fi) or unplug the cable.")
+        else:
+            print("ok: the Memory Stick is the PSP's again; the USB debug link is back in a few seconds")
+        p.close()            # the USB link goes down either way
     elif cmd == "script":
         if len(args) != 1:
-            raise PspError("usage: psp script FILE")
+            raise PspError("usage: pspdb script FILE")
         run_script(p, Path(args[0]), ms)
     else:
         return 2
     # the PSP leaves (reboot, launch, exit): the next command connects again
     if cmd in ("reboot", "run", "exit"):
         p.close()
-        p.left_at = time.monotonic()
+        p.left_at = time.time()
+        save_state("left_at", p.left_at)
     return 0
 
 
+def _tcp_up(p: "Psp") -> bool:
+    if not p.ip:
+        return False
+    try:
+        socket.create_connection((p.ip, TCP_PORT), timeout=1).close()
+        return True
+    except OSError:
+        return False
+
+
 def wait_cmd(p: "Psp", limit: float) -> None:
-    # reboot/run act ~0.5 s after replying: a wait right after must not catch the old instance
-    if p.left_at is not None:
-        time.sleep(max(0.0, p.left_at + 3 - time.monotonic()))
     t = time.monotonic()
+    # reboot/run/exit act a moment after replying, and an exit to the XMB takes a
+    # while: first see the old instance go away, so the wait does not catch it
+    if p.left_at is not None:
+        end = p.left_at + 30
+        while time.time() < end and ((p.want != "wifi" and usb_present())
+                                     or (p.want != "usb" and _tcp_up(p))):
+            time.sleep(0.5)
+        p.left_at = None
+        save_state("left_at", None)
     while True:
-        try:
+        if p.want != "wifi":
+            try:
+                p.close()
+                p.link = UsbLink()
+                break
+            except UsbUnavailable as e:
+                if p.want == "usb" and e.plugged:
+                    raise PspError(str(e))
+            except PspError:
+                pass                           # on the bus, not serving yet
+        if p.want != "usb":
             if not p.ip:                       # no address known yet: look on the LAN
                 hits = discover(1.0)
-                if not hits:
-                    raise OSError("not found")
-                p.ip = hits[0][0]
-            socket.create_connection((p.ip, TCP_PORT), timeout=1).close()
-            break
-        except OSError:
-            if time.monotonic() - t > limit:
-                raise PspError(f"no answer in {limit:.0f} s")
-            time.sleep(1)
+                if hits:
+                    p.ip = hits[0][0]
+            if _tcp_up(p):
+                break
+        if time.monotonic() - t > limit:
+            raise PspError(f"no answer in {limit:.0f} s")
+        time.sleep(1)
     print(f"{time.monotonic() - t:.0f} s: {p.ping()}")
 
 
@@ -1066,7 +1326,7 @@ def main(argv: list[str]) -> int:
         save_ip(hits[0][0])
         return 0
 
-    p = Psp(o.ip)
+    p = Psp(o.ip, o.link)
     try:
         if command(p, o.cmd, o.args, o.ms) == 2:
             ap.print_help()

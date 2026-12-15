@@ -1,5 +1,5 @@
 /*
- * NetCycle: a test program for RemoteControl's shared network. Like a
+ * NetCycle: a test program for pspdb's shared network. Like a
  * homebrew with its own Wi-Fi (ARK's FTP), it loads the network modules,
  * connects, keeps the connection a while, then disconnects, terms and
  * unloads everything; three times, then it exits to the XMB. No buttons
@@ -43,11 +43,11 @@ static void say(const char *f, ...)
     if (fd >= 0) { sceIoWrite(fd, b, n); sceIoClose(fd); }
 }
 
-/* the profile whose SSID is the ssid= of RemoteControl's ini, else 1 */
+/* the profile whose SSID is the ssid= of pspdb's ini, else 1 */
 static int profile(void)
 {
     char ini[2048], want[64] = "";
-    int fd = sceIoOpen("ms0:/SEPLUGINS/RemoteControl/remotectrl.ini", PSP_O_RDONLY, 0);
+    int fd = sceIoOpen("ms0:/SEPLUGINS/pspdb/pspdb.ini", PSP_O_RDONLY, 0);
     if (fd >= 0) {
         int n = sceIoRead(fd, ini, sizeof(ini) - 1);
         sceIoClose(fd);

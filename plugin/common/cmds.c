@@ -1,0 +1,349 @@
+/*
+ * PSP Debug Bridge: the commands, shared by both links. Included (#include)
+ * by the Wi-Fi module (plugin/net/main.c, user mode, through the kernel
+ * syscalls) and by the kernel module for USB (plugin/kernel/usb_link.c,
+ * calling the same functions directly).
+ *
+ * The includer provides:
+ *   int  tx_send(const void *p, int n);        0, or < 0: drop the client
+ *   int  tx_recv(void *p, int n, int ms);      0, or < 0: timeout / gone
+ *   int  tx_nap(int ms);                       sleep; 1 = give up at once (link going away)
+ *   void cmd_log(const char *f, ...);
+ *   int  cmd_fmt(char *o, int max, const char *f, ...);   %s %d %u %X %08X %c
+ *   unsigned cmd_free_kb(void);                largest free block in the program's partition
+ *   int  cmd_status_text(char *t, int max);    the PING line
+ *   const char *cmd_mode(void), *cmd_game(void), *cmd_ip(void), *cmd_net(void), *cmd_link(void);
+ *   int  cmd_usb(int mode);                    RC_CMD_USB
+ * and the rc* kernel functions (rc_protocol.h).
+ */
+
+#define CMD_W 480
+#define CMD_H 272
+#define CMD_RELEASE_GAP_MS 70
+#define CMD_PATH_MAX 200
+#ifndef CMD_IO_CHUNK
+#define CMD_IO_CHUNK 1024      /* file read / write size, on the stack */
+#endif
+
+static int send_resp(int status, unsigned int len)
+{
+    rc_resp r = { RC_RESP_MAGIC, status, len };
+    return tx_send(&r, sizeof(r));
+}
+
+static int send_chunk(const void *data, unsigned int n)
+{
+    if (tx_send(&n, 4) < 0) return -1;
+    return n ? tx_send(data, n) : 0;
+}
+
+/* the kernel module grabs and compresses the frame; we only send it */
+static int cmd_shot(const rc_req *q)
+{
+    char buf[2048];
+    int half = q->a == 1;
+    rcPowerTick();
+    int fmt = rcShotBegin(half);
+    if (fmt < 0) {
+        cmd_log("shot: %08X", fmt);
+        return send_resp(fmt, 0);
+    }
+    int ok = send_resp(0, RC_LEN_CHUNKED) == 0;
+    rc_shot_hdr hdr = { half ? CMD_W / 2 : CMD_W, half ? CMD_H / 2 : CMD_H, fmt & 0xFF, (fmt >> 8) & 0xFF };
+    if (ok) ok = send_chunk(&hdr, sizeof(hdr)) == 0;
+    while (ok) {
+        int n = rcShotRead(buf, sizeof(buf));
+        if (n < 0) { cmd_log("shot read %d", n); ok = 0; break; }
+        if (n == 0) break;
+        ok = send_chunk(buf, n) == 0;
+    }
+    rcShotEnd();
+    if (ok) ok = send_chunk(NULL, 0) == 0;
+    return ok ? 0 : -1;
+}
+
+/* path of a.length bytes follows the request */
+static int recv_path(const rc_req *q, char *path, int max)
+{
+    if (q->a == 0 || q->a >= (unsigned)max) return -1;
+    if (tx_recv(path, q->a, 10000) < 0) return -1;
+    path[q->a] = 0;
+    return 0;
+}
+
+/* GET: status = file size, then the bytes chunked */
+static int cmd_getfile(const rc_req *q)
+{
+    char buf[CMD_IO_CHUNK];
+    char path[CMD_PATH_MAX];
+    if (recv_path(q, path, sizeof(path)) < 0) return -1;
+    SceUID fd = sceIoOpen(path, PSP_O_RDONLY, 0);
+    if (fd < 0) return send_resp(fd, 0);
+    int size = (int)sceIoLseek(fd, 0, PSP_SEEK_END);
+    sceIoLseek(fd, 0, PSP_SEEK_SET);
+    int ok = send_resp(size, RC_LEN_CHUNKED) == 0;
+    int n;
+    while (ok && (n = sceIoRead(fd, buf, CMD_IO_CHUNK)) > 0)
+        ok = send_chunk(buf, n) == 0;
+    sceIoClose(fd);
+    if (ok) ok = send_chunk(NULL, 0) == 0;
+    return ok ? 0 : -1;
+}
+
+/* PUT: b = size; the bytes follow the path; status = bytes written */
+static int cmd_putfile(const rc_req *q)
+{
+    char buf[CMD_IO_CHUNK];
+    char path[CMD_PATH_MAX];
+    if (recv_path(q, path, sizeof(path)) < 0) return -1;
+    SceUID fd = sceIoOpen(path, PSP_O_WRONLY | PSP_O_CREAT | PSP_O_TRUNC, 0777);
+    unsigned int left = q->b;
+    int written = 0;
+    while (left) {
+        int n = left > CMD_IO_CHUNK ? CMD_IO_CHUNK : (int)left;
+        if (tx_recv(buf, n, 30000) < 0) { if (fd >= 0) sceIoClose(fd); return -1; }
+        if (fd >= 0 && sceIoWrite(fd, buf, n) == n) written += n;
+        left -= n;
+    }
+    if (fd < 0) return send_resp(fd, 0);
+    sceIoClose(fd);
+    cmd_log("put %s: %d bytes", path, written);
+    return send_resp(written == (int)q->b ? written : -4, 0);
+}
+
+/* DELETE: a file, or an empty folder; status = result of sceIoRemove / sceIoRmdir */
+static int cmd_delete(const rc_req *q)
+{
+    char path[CMD_PATH_MAX];
+    if (recv_path(q, path, sizeof(path)) < 0) return -1;
+    int r = sceIoRemove(path);
+    if (r < 0) {
+        int r2 = sceIoRmdir(path);
+        if (r2 >= 0) r = r2;
+    }
+    cmd_log("delete %s: %08X", path, r);
+    return send_resp(r, 0);
+}
+
+/* LIST: status = entries, then chunked text lines "D|F <size> <name>\n" */
+static SceIoDirent g_dent;
+static int cmd_list(const rc_req *q)
+{
+    char path[CMD_PATH_MAX], line[300];
+    if (recv_path(q, path, sizeof(path)) < 0) return -1;
+    SceUID d = sceIoDopen(path);
+    if (d < 0) return send_resp(d, 0);
+    int ok = send_resp(0, RC_LEN_CHUNKED) == 0;
+    for (;;) {
+        memset(&g_dent, 0, sizeof(g_dent));
+        if (!ok || sceIoDread(d, &g_dent) <= 0) break;
+        if (!strcmp(g_dent.d_name, ".") || !strcmp(g_dent.d_name, "..")) continue;
+        int n = cmd_fmt(line, sizeof(line), "%c %u %s\n", FIO_S_ISDIR(g_dent.d_stat.st_mode) ? 'D' : 'F',
+                        (unsigned)g_dent.d_stat.st_size, g_dent.d_name);
+        if (n > (int)sizeof(line) - 1) n = sizeof(line) - 1;
+        ok = send_chunk(line, n) == 0;
+    }
+    sceIoDclose(d);
+    if (ok) ok = send_chunk(NULL, 0) == 0;
+    return ok ? 0 : -1;
+}
+
+static int cmd_mkdir(const rc_req *q)
+{
+    char path[CMD_PATH_MAX];
+    if (recv_path(q, path, sizeof(path)) < 0) return -1;
+    int r = sceIoMkdir(path, 0777);
+    if (r == (int)0x80010011) r = 0;   /* already exists */
+    return send_resp(r, 0);
+}
+
+static int cmd_run(const rc_req *q)
+{
+    char path[CMD_PATH_MAX];
+    if (recv_path(q, path, sizeof(path)) < 0) return -1;
+    int r = rcRun(path, q->b);
+    cmd_log("run %s (%d): %08X", path, q->b, r);
+    return send_resp(r, 0);
+}
+
+/* INFO: key=value lines (battery, clocks, firmware, ARK, Memory Stick, memory) */
+static int cmd_info(void)
+{
+    int v[RC_INFO_COUNT];
+    char t[600];
+    memset(v, 0, sizeof(v));
+    rcInfo(v, RC_INFO_COUNT);
+    /* Memory Stick space: devctl 0x02425818 fills cluster counts */
+    struct { u32 max_clusters, free_clusters, max_sectors, sector_size, sectors_per_cluster; } ms;
+    void *pms = &ms;
+    unsigned int ms_free_mb = 0, ms_total_mb = 0;
+    memset(&ms, 0, sizeof(ms));
+    if (sceIoDevctl("ms0:", 0x02425818, &pms, sizeof(pms), NULL, 0) >= 0) {
+        unsigned int cl_kb = ms.sector_size * ms.sectors_per_cluster / 1024;
+        ms_free_mb = ms.free_clusters / 1024 * cl_kb + (ms.free_clusters % 1024) * cl_kb / 1024;
+        ms_total_mb = ms.max_clusters / 1024 * cl_kb + (ms.max_clusters % 1024) * cl_kb / 1024;
+    }
+    int n = cmd_fmt(t, sizeof(t),
+        "version=%s\nlink=%s\nmode=%s\ngame=%s\nip=%s\nnet=%s\n"
+        "battery=%d%%\nbattery_minutes=%d\nbattery_mv=%d\nbattery_temp=%d\nbattery_present=%d\n"
+        "charging=%d\nac=%d\ncpu_mhz=%d\nbus_mhz=%d\nfirmware=%X\nhen_api=%X\nhen_api_minor=%X\napitype=%X\n"
+        "ms_free_mb=%u\nms_total_mb=%u\nram_free_kb=%u\n",
+        RC_VERSION, cmd_link(), cmd_mode(), cmd_game(), cmd_ip(), cmd_net(),
+        v[RC_INFO_BATT_PERCENT], v[RC_INFO_BATT_MINUTES], v[RC_INFO_BATT_MV], v[RC_INFO_BATT_TEMP],
+        v[RC_INFO_BATT_EXISTS], v[RC_INFO_CHARGING], v[RC_INFO_AC], v[RC_INFO_CPU_MHZ], v[RC_INFO_BUS_MHZ],
+        v[RC_INFO_FW], v[RC_INFO_HEN], v[RC_INFO_HEN_MINOR], v[RC_INFO_APITYPE],
+        ms_free_mb, ms_total_mb, cmd_free_kb());
+    if (n > (int)sizeof(t) - 1) n = sizeof(t) - 1;
+    int r = send_resp(0, n);
+    return r == 0 ? tx_send(t, n) : r;
+}
+
+/* PS: modules, then threads, as text lines batched into chunks */
+static int cmd_ps(void)
+{
+    char buf[1024];
+    char line[160];
+    int used = 0, kind, idx;
+    int ok = send_resp(0, RC_LEN_CHUNKED) == 0;
+    for (kind = RC_PS_MODULES; ok && kind <= RC_PS_THREADS; kind++) {
+        for (idx = 0; ok; idx++) {
+            int n = rcPsItem(kind, idx, line, sizeof(line)), err = n < 0;
+            if (n == 0) break;
+            if (err) {
+                /* "E|kind|code": the PC shows it instead of an empty list */
+                cmd_log("ps %d/%d: %08X", kind, idx, n);
+                n = cmd_fmt(line, sizeof(line), "E|%d|%08X\n", kind, n);
+            }
+            if (used + n > (int)sizeof(buf)) {
+                ok = send_chunk(buf, used) == 0;
+                used = 0;
+            }
+            memcpy(buf + used, line, n);
+            used += n;
+            if (err) break;
+        }
+    }
+    if (ok && used) ok = send_chunk(buf, used) == 0;
+    if (ok) ok = send_chunk(NULL, 0) == 0;
+    return ok ? 0 : -1;
+}
+
+static int cmd_load(const rc_req *q)
+{
+    char path[CMD_PATH_MAX];
+    if (recv_path(q, path, sizeof(path)) < 0) return -1;
+    int r = rcLoad(path, q->b);
+    cmd_log("load %s (%d): %08X", path, q->b, r);
+    return send_resp(r, 0);
+}
+
+/* PAD: hold buttons until b ms from now and answer at once (live view sends it again while keys are down) */
+static int cmd_pad(const rc_req *q)
+{
+    rcInput(q->a, q->b > RC_MAX_HOLD_MS ? RC_MAX_HOLD_MS : q->b, q->c);
+    return send_resp(0, 0);
+}
+
+static int cmd_input(const rc_req *q)
+{
+    unsigned int ms = q->b > RC_MAX_HOLD_MS ? RC_MAX_HOLD_MS : q->b;
+    rcInput(q->a, ms, q->c);
+    /* the link is going away: release and drop the client (no answer) */
+    if (ms && tx_nap(ms)) { rcInput(0, 0, 0); return -1; }
+    rcInput(0, 0, 0);
+    tx_nap(CMD_RELEASE_GAP_MS);   /* let the game see the release */
+    return send_resp(0, 0);
+}
+
+/* FPS: a = window ms; payload flips, vblanks, elapsed us */
+static int cmd_fps(const rc_req *q)
+{
+    int v[3] = { 0, 0, 0 };
+    int r = rcFps((int)(q->a ? q->a : 1000), v);
+    if (r < 0) return send_resp(r, 0);
+    r = send_resp(0, sizeof(v));
+    return r == 0 ? tx_send(v, sizeof(v)) : r;
+}
+
+static int cmd_ping(void)
+{
+    char t[240];
+    int n = cmd_status_text(t, sizeof(t));
+    rcPowerTick();
+    int r = send_resp(0, n);
+    return r == 0 ? tx_send(t, n) : r;
+}
+
+/* a command's request payload (path, file bytes) when it is refused: read and drop it */
+static int skip_payload(const rc_req *q)
+{
+    char sink[256];
+    unsigned int left = 0;
+    switch (q->cmd) {
+    case RC_CMD_GETFILE: case RC_CMD_DELETE: case RC_CMD_LIST: case RC_CMD_MKDIR:
+    case RC_CMD_RUN: case RC_CMD_LOAD:
+        left = q->a; break;
+    case RC_CMD_PUTFILE:
+        left = q->a + q->b; break;
+    }
+    while (left) {
+        int n = left > sizeof(sink) ? (int)sizeof(sink) : (int)left;
+        if (tx_recv(sink, n, 30000) < 0) return -1;
+        left -= n;
+    }
+    return 0;
+}
+
+/* refused while the Memory Stick is a USB drive: it touches the stick, or
+ * (reboot / power off) would pull it from the PC in the middle of a write */
+static int uses_ms(unsigned int cmd)
+{
+    return cmd == RC_CMD_GETFILE || cmd == RC_CMD_PUTFILE || cmd == RC_CMD_DELETE || cmd == RC_CMD_LIST
+        || cmd == RC_CMD_MKDIR || cmd == RC_CMD_RUN || cmd == RC_CMD_LOAD || cmd == RC_CMD_REBOOT;
+}
+
+/*
+ * One request: < 0 = drop the client. One command at a time across both
+ * links (rcLock): a screenshot or a load in progress is the kernel's single
+ * one. PING, PAD and USB never wait for the lock.
+ */
+static int cmd_dispatch(const rc_req *q)
+{
+    int r, locked = 0;
+    if (q->cmd != RC_CMD_PING && q->cmd != RC_CMD_PAD && q->cmd != RC_CMD_USB) {
+        if (rcLock(1) < 0) {
+            if (skip_payload(q) < 0) return -1;
+            return send_resp(RC_ERR_BUSY, 0);
+        }
+        locked = 1;
+        if (uses_ms(q->cmd) && (rcStatus() & RC_STATUS_STORAGE)) {
+            rcLock(0);
+            if (skip_payload(q) < 0) return -1;
+            return send_resp(RC_ERR_STORAGE, 0);
+        }
+    }
+    switch (q->cmd) {
+    case RC_CMD_PING:    r = cmd_ping(); break;
+    case RC_CMD_SHOT:    r = cmd_shot(q); break;
+    case RC_CMD_INPUT:   r = cmd_input(q); break;
+    case RC_CMD_HOME:    r = send_resp(rcHome(), 0); break;
+    case RC_CMD_EXIT:    r = send_resp(rcExitGame(), 0); break;
+    case RC_CMD_GETFILE: r = cmd_getfile(q); break;
+    case RC_CMD_PUTFILE: r = cmd_putfile(q); break;
+    case RC_CMD_DELETE:  r = cmd_delete(q); break;
+    case RC_CMD_LIST:    r = cmd_list(q); break;
+    case RC_CMD_MKDIR:   r = cmd_mkdir(q); break;
+    case RC_CMD_INFO:    r = cmd_info(); break;
+    case RC_CMD_REBOOT:  r = send_resp(rcReboot(q->a), 0); break;
+    case RC_CMD_RUN:     r = cmd_run(q); break;
+    case RC_CMD_SCREEN:  r = send_resp(rcScreen(q->a), 0); break;
+    case RC_CMD_PS:      r = cmd_ps(); break;
+    case RC_CMD_LOAD:    r = cmd_load(q); break;
+    case RC_CMD_PAD:     r = cmd_pad(q); break;
+    case RC_CMD_FPS:     r = cmd_fps(q); break;
+    case RC_CMD_USB:     r = send_resp(cmd_usb((int)q->a), 0); break;
+    default:             r = send_resp(-1, 0); break;
+    }
+    if (locked) rcLock(0);
+    return r;
+}

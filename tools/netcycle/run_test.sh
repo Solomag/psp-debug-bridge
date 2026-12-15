@@ -4,9 +4,9 @@
 set -u
 D=${1:?folder}; SECS=${2:?seconds}; TAG=${3:?tag}
 cd "$(dirname "$0")/../../pc"
-P="python -I -X utf8 psp.py"
+P="python -I -X utf8 pspdb.py"
 OUT=../shots
-$P rm ms0:/SEPLUGINS/RemoteControl/remotectrl.log >/dev/null
+$P rm ms0:/SEPLUGINS/pspdb/pspdb.log >/dev/null
 # the reply to run is sometimes lost while the program starts: then look for it with ping
 if ! $P run "ms0:/PSP/GAME/$D/EBOOT.PBP"; then
     w=0; until timeout 15 $P ping 2>/dev/null | grep -q "game=$D "; do
@@ -26,6 +26,6 @@ while [ $SECONDS -lt $end ]; do
 done > "$OUT/${TAG}_load.txt"
 w=0; until timeout 15 $P ping 2>/dev/null | grep -q "game=- "; do w=$((w+1)); [ $w -gt 30 ] && { echo "not back in the XMB"; exit 1; }; sleep 10; done
 $P get "ms0:/PSP/GAME/$D/netcycle.log" "$OUT/${TAG}_netcycle.log"
-$P get ms0:/SEPLUGINS/RemoteControl/remotectrl.log "$OUT/${TAG}_rc.log"
+$P get ms0:/SEPLUGINS/pspdb/pspdb.log "$OUT/${TAG}_rc.log"
 echo "load: $(grep -c '' "$OUT/${TAG}_load.txt") commands, $(awk 'NF<2' "$OUT/${TAG}_load.txt" | wc -l) without answer"
 grep -E "done|term" "$OUT/${TAG}_netcycle.log" | tail -4

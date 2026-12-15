@@ -41,7 +41,8 @@ int rcPsItem(int kind, int idx, char *out, int max);
 int rcLoad(const char *path, int op);
 int rcFps(int ms, int *out);
 int rcHookNet(int which, void *hook, unsigned int *tramp);
-int rcNetMod(void);
+int rcNetMod(int which);       /* modid of inet (0) or sceNet (1), 0 if not loaded */
+int rcNetLoad(void);
 
 #define W 480
 #define H 272
@@ -56,8 +57,12 @@ static char g_game[16] = "-";
 static char g_ip[16] = "?";
 static int  g_app_net;     /* from the kernel part: 1 = program loaded apctl, 2 = ad-hoc (log only) */
 static int  g_shared;      /* the program owns the Wi-Fi: never init / connect / disconnect */
-static volatile int g_leaving;  /* shared: the program is shutting its network down */
-static volatile int g_idle;     /* shared: our thread holds no sockets and stays out */
+static volatile int g_leaving;  /* game or homebrew: the program is shutting the network down */
+static volatile int g_idle;     /* ... and our thread holds no sockets and stays out */
+static int g_hooked;            /* game or homebrew: the term hooks are on (own network too) */
+static int g_core;              /* the sceNet module hooked last: one we never hooked may hold an init we never saw */
+static volatile int g_load_pending; /* our module load timed out and goes on (across a step aside too) */
+static int g_own_first;         /* game or homebrew: the network was ours at start */
 
 static struct {
     int wifi;          /* profile number, 0 = first saved one */
@@ -164,9 +169,10 @@ static void read_ip(void)
 }
 
 /*
- * Shared network: is the program's connection still up? While the program
- * uses apctl, GetState from our thread mostly fails (80410005 under ARK's
- * FTP) although the link is fine: a failed call tells nothing. Only a state
+ * Game or homebrew (shared, or own with the hooks on): is the connection
+ * still up? While a program uses apctl, GetState from our thread mostly fails
+ * (80410005 under ARK's FTP) although the link is fine: a failed call tells
+ * nothing. Only a state
  * read as other than GOT_IP counts as gone; when the program shuts its
  * network down, our socket calls fail as well (see the callers).
  */
@@ -176,19 +182,25 @@ static int shared_up(void)
     int st = 0, r = sceNetApctlGetState(&st);
     if (r == 0)
         return st == PSP_NET_APCTL_STATE_GOT_IP;
-    if (!logged) { log_msg("shared wifi: GetState %08X (ignored)", r); logged = 1; }
+    if (!logged) { log_msg("wifi: GetState %08X (ignored)", r); logged = 1; }
     return 1;
 }
 
 /*
- * Shared network: when the program shuts its network down (apctl, inet or
+ * Game or homebrew: when the program shuts the network down (apctl, inet or
  * net term) and maybe unloads the modules, our sockets must be closed and our
- * thread out of that code first: closing them under us froze the PSP. The
- * kernel part patches the three term functions to jump here; the program's
- * thread waits until ours lets go, then runs the real function through the
- * trampoline (the 2 moved instructions and a jump back).
+ * thread out of that code first: closing them under us froze the PSP. That
+ * holds for the program's own network (shared) and for ours, when the program
+ * brought its network up later on our connection (ARK's FTP: its init fails,
+ * it works on our link, its term ends ours). The kernel part patches the
+ * three term functions to jump here; the program's thread waits until ours
+ * lets go, then runs the real function through the trampoline (the 2 moved
+ * instructions and a jump back).
  */
-static unsigned int g_tramp[3][4] __attribute__((aligned(16)));
+static unsigned int g_tramp[4][4] __attribute__((aligned(16)));
+static volatile int g_net_mine; /* our own sceNetInit is in force (no term since) */
+static volatile int g_net_prog; /* a program's own sceNetInit is in force (no term since) */
+static SceUID g_rc_thid;        /* our server thread (its sceNetInit is not the program's) */
 static volatile int g_terms;    /* term calls seen by the hooks */
 
 static void let_go(void)
@@ -202,43 +214,203 @@ static void let_go(void)
 }
 static int hk_apctl_term(void) { let_go(); return ((int (*)(void))g_tramp[0])(); }
 static int hk_inet_term(void)  { let_go(); return ((int (*)(void))g_tramp[1])(); }
-static int hk_net_term(void)   { let_go(); return ((int (*)(void))g_tramp[2])(); }
-
-static void install_hooks(void)
+static int hk_net_term(void)
 {
-    static void *const h[3] = { (void *)hk_apctl_term, (void *)hk_inet_term, (void *)hk_net_term };
-    int i;
-    for (i = 0; i < 3; i++)
-        rcHookNet(i, h[i], g_tramp[i]);
+    let_go();
+    g_net_mine = 0;
+    g_net_prog = 0;
+    return ((int (*)(void))g_tramp[2])();
 }
+
+/*
+ * A second sceNetInit does not fail: it succeeded (0) for a program started
+ * on top of our network and reset the stack under our sockets, and the PSP
+ * died seconds later. While the network is ours, answer what inet and apctl
+ * answer themselves: already initialized. The program then works on our
+ * connection (its inet and apctl init say the same).
+ */
+#define NET_ERR_ALREADY_INIT 0x80410001
+/*
+ * sceNetInit of anyone (the program's or ours): a second init succeeds and
+ * resets the stack, so whoever comes second is refused. One at a time.
+ */
+static SceUID g_init_sema = -1;
+static int hk_net_init(int pool, int cprio, int cstack, int iprio, int istack)
+{
+    int ours = sceKernelGetThreadId() == g_rc_thid, r;
+    if (g_init_sema >= 0) sceKernelWaitSema(g_init_sema, 1, NULL);
+    if (ours ? g_net_prog : g_net_mine) {
+        if (!ours) log_msg("a program's sceNetInit refused: the network is ours");
+        r = (int)NET_ERR_ALREADY_INIT;
+    } else {
+        r = ((int (*)(int, int, int, int, int))g_tramp[3])(pool, cprio, cstack, iprio, istack);
+        if (r == 0) { if (ours) g_net_mine = 1; else g_net_prog = 1; }
+    }
+    if (g_init_sema >= 0) sceKernelSignalSema(g_init_sema, 1);
+    return r;
+}
+
+/* Returns 0 while a function is missing (a program may still be loading its modules), else 1 */
+static int install_hooks(void)
+{
+    static void *const h[4] = { (void *)hk_apctl_term, (void *)hk_inet_term, (void *)hk_net_term,
+                                (void *)hk_net_init };
+    static int done_for;                /* the inet module hooked last: a kept one keeps its hooks */
+    int i, m = rcNetMod(0), ok = 1;
+    if (g_hooked && m > 0 && m == done_for) return 1;
+    if (g_init_sema < 0) g_init_sema = sceKernelCreateSema("rc_netinit", 0, 1, 1, NULL);
+    for (i = 0; i < 4; i++)
+        if (rcHookNet(i, h[i], g_tramp[i]) == -2) ok = 0;   /* not found: try again */
+    g_hooked = 1;
+    done_for = ok ? m : 0;
+    if (ok) g_core = rcNetMod(1);
+    return ok;
+}
+
+/* sleep ms, but return early (1) once the program starts shutting the network down */
+static int nap(int ms)
+{
+    for (; ms > 0 && !g_leaving; ms -= 100)
+        sceKernelDelayThread((ms < 100 ? ms : 100) * 1000);
+    return g_leaving;
+}
+
+#define ASIDE_KEPT   0   /* the modules stayed loaded (20 s quiet) */
+#define ASIDE_ANEW   1   /* the program loaded them anew */
+#define ASIDE_GONE   2   /* ours at start: unloaded and not back within 30 s */
 
 /*
  * Our sockets are closed: tell the waiting hook, then touch nothing of the
  * network while the program terms and maybe unloads it. Resume when the
- * modules are loaded anew, or after 20 s when the program keeps them.
+ * modules are loaded anew, or after 20 s when the program keeps them. When
+ * the network was ours at start, modules unloaded for 30 s are not coming
+ * back: the caller loads them itself (on a network that was the program's
+ * from the start they are its business).
  */
-static void step_aside(void)
+static int step_aside(void)
 {
-    int uid = rcNetMod(), t, anew = 0;
-    log_msg("program shuts its network down: sockets closed, waiting");
+    int uid = rcNetMod(0), t, gone = 0, res = ASIDE_KEPT;
+    log_msg("program shuts the network down: sockets closed, waiting");
     g_idle = 1;
+    int last;                   /* term calls counted before this pass: a later one means step aside again */
     for (t = 0; ; t++) {
+        last = g_terms;
         sceKernelDelayThread(1000 * 1000);
-        int m = rcNetMod();
-        if (m == 0) { uid = 0; continue; }          /* unloaded: wait for it to come back */
+        int m = rcNetMod(0);
+        if (m == 0) {                                /* unloaded: wait for it to come back */
+            uid = 0;
+            /* nothing is initialized any more, unless sceNet stays (ad-hoc needs no inet) */
+            if (!rcNetMod(1)) g_net_mine = g_net_prog = 0;
+            if (g_own_first && ++gone >= 30) { res = ASIDE_GONE; break; }
+            continue;
+        }
+        gone = 0;
+        if (m != uid && g_load_pending) {
+            /* our own late load, not the program's: it is the one to expect from now on */
+            uid = m;
+            g_load_pending = 0;
+            continue;
+        }
         if (m != uid) {
             /* loaded anew; a term call while we wait means it is going away again */
             int seen = g_terms;
             sceKernelDelayThread(2 * 1000 * 1000);
             if (g_terms != seen) { uid = m; continue; }
-            anew = 1;
+            last = g_terms;
+            res = ASIDE_ANEW;
             break;
         }
         if (t >= 20) break;
     }
-    log_msg("program's network modules: %s", anew ? "loaded again" : "kept");
+    log_msg("network modules: %s", res == ASIDE_ANEW ? "loaded again" : res == ASIDE_GONE ? "unloaded" : "kept");
+    g_idle = 0;                 /* a term from now on waits for us */
     g_leaving = 0;
-    g_idle = 0;
+    if (g_terms != last) g_leaving = 1;   /* one came while we decided: step aside again */
+    return res;
+}
+
+/*
+ * Our own network: init the stack (at start, and again after a program termed
+ * it). At start a failed sceNetInit ("already initialized" when the system
+ * did it) still goes on with inet and apctl, as before 1.6.
+ */
+static int own_init(int start)
+{
+    if (g_net_mine) {
+        /* the program termed only apctl / inet: sceNet is still ours (a second init would reset it) */
+        log_msg("sceNetInit: still ours");
+        log_msg("sceNetInetInit %08X", sceNetInetInit());
+        log_msg("sceNetApctlInit %08X", sceNetApctlInit(0x1800, 48));
+        return 0;
+    }
+    int r = sceNetInit((g_in_game ? 48 : cfg.pool_kb) * 1024, cfg.net_priority, 0x1000, cfg.net_priority, 0x1000);
+    log_msg("sceNetInit %08X", r);
+    if (r < 0 && !start) return r;
+    g_net_mine = r >= 0;
+    log_msg("sceNetInetInit %08X", sceNetInetInit());
+    log_msg("sceNetApctlInit %08X", sceNetApctlInit(0x1800, 48));
+    return r < 0 ? r : 0;
+}
+
+/*
+ * Network ours at start (game or homebrew), after the program shut it down
+ * (its term ends ours too; or it shut down the network it brought up itself
+ * meanwhile). If the program brought the modules back itself, the network
+ * is its own now: shared; so if it initialized the network while we waited
+ * (seen by the init hook). Otherwise load what is missing and init ours
+ * again (own); an init that fails while apctl answers means the program
+ * holds it: shared as well.
+ */
+/* the network is the program's now: never init over it until it terms or unloads it */
+static void go_shared(const char *why)
+{
+    g_shared = 1;
+    g_net_mine = 0;
+    g_net_prog = 1;     /* its init may have run on modules not hooked yet */
+    log_msg("%s: shared mode", why);
+}
+static void own_restart(int aside)
+{
+    if (aside != ASIDE_KEPT) g_net_mine = 0;   /* new modules: nothing of ours is initialized */
+    if (aside == ASIDE_ANEW) { go_shared("the program brought the network up itself"); return; }
+    /* the inet module we expect: the one the program termed, then the one we load */
+    int tries, expect = aside == ASIDE_KEPT ? rcNetMod(0) : 0;
+    for (tries = 0; ; tries++) {
+        if (tries == 3) log_msg("own network: init keeps failing, trying every 30 s");
+        int m = rcNetMod(0);
+        /* while our own load is still going on, a new module is ours: rcNetLoad tells */
+        if (g_net_prog || (!g_load_pending && m && m != expect)) {
+            /* the program initialized the network, or loaded the modules, while we waited (a second init resets it) */
+            go_shared("the program brought the network up itself");
+            return;
+        }
+        if (g_leaving) return;
+        int c = rcNetMod(1);
+        if (!g_load_pending && c && c != g_core) {
+            /* a sceNet we never hooked: the program's (ad-hoc), its init unseen */
+            go_shared("the program loaded the network itself");
+            return;
+        }
+        int n = rcNetLoad();
+        if (n == RC_NETLOAD_PROGRAM) { go_shared("the program brings the network up itself"); return; }
+        g_load_pending = n == RC_NETLOAD_TIMEOUT;
+        if (g_load_pending) {
+            /* still loading: the next rcNetLoad waits for it (and gives its result); touch nothing meanwhile */
+            if (g_leaving) return;
+            continue;
+        }
+        if (n > 0) g_net_mine = 0;
+        expect = rcNetMod(0);
+        install_hooks();                /* before our init: the modules may be new ones */
+        if (g_leaving) return;
+        if (own_init(0) == 0) {
+            g_shared = 0;
+            log_msg("own network: init again");
+            return;
+        }
+        if (net_state() >= 0) { go_shared("the program holds the network now"); return; }
+        if (nap(tries < 3 ? 5000 : 30000)) return;   /* the caller steps aside again */
+    }
 }
 
 /*
@@ -247,11 +419,21 @@ static void step_aside(void)
  */
 static void wait_shared(void)
 {
-    int last = -2, hooked = 0;
+    int last = -2, hooked = 0, hook_tries = 0;
     for (;;) {
-        if (g_leaving) { step_aside(); last = -2; hooked = 0; continue; }
-        /* hook before the program connects: it may give up and shut down first */
-        if (!hooked) { install_hooks(); hooked = 1; }
+        if (g_leaving) {
+            if (g_own_first) return;    /* the caller steps aside and inits ours again */
+            step_aside(); last = -2; hooked = hook_tries = 0; continue;
+        }
+        if (g_own_first && rcNetMod(0) == 0 && rcNetMod(1) == 0) {
+            /* the program unloaded its modules without a term: step aside, then ours again
+             * (sceNet alone stays for ad-hoc: still the program's) */
+            g_leaving = 1;
+            return;
+        }
+        /* hook before the program connects: it may give up and shut down first;
+         * again until the program has loaded all (a missing one may never come: 30 tries) */
+        if (!hooked) hooked = install_hooks() || ++hook_tries >= 30;
         int st = net_state();
         if (st != last) { log_msg("shared wifi: state %d", st); last = st; }
         if (st == PSP_NET_APCTL_STATE_GOT_IP) {
@@ -282,6 +464,7 @@ static int pick_profile(void)
     return first ? first : 1;
 }
 
+/* 0 = up, < 0 = failed; on a program's term call it stops at once (no disconnect) */
 static int wifi_connect(void)
 {
     int prof = pick_profile();
@@ -297,7 +480,12 @@ static int wifi_connect(void)
     int t, last = -1, seen_busy = 0;
     for (t = 0; t < 60 * 20; t++) {           /* 60 s */
         int st = 0;
-        if (sceNetApctlGetState(&st) < 0) break;
+        if (g_leaving) return -1;
+        if (sceNetApctlGetState(&st) < 0) {
+            /* under a program GetState may fail although the link is up: leave it alone */
+            if (g_hooked) { log_msg("wifi: state unknown"); return -1; }
+            break;
+        }
         if (st != last) { log_msg("wifi: state %d", st); last = st; }
         if (st == PSP_NET_APCTL_STATE_GOT_IP) {
             read_ip();
@@ -313,14 +501,16 @@ static int wifi_connect(void)
     return -1;
 }
 
+/* returns when up, or at once when a program starts shutting the network down */
 static void wifi_ensure(void)
 {
-    while (!wifi_up()) {
+    /* with a program on our link (hooks on) a failed GetState is not "down" */
+    while (!g_leaving && !(g_hooked ? shared_up() : wifi_up())) {
         while (!sceWlanGetSwitchState())
-            sceKernelDelayThread(2 * 1000 * 1000);
+            if (nap(2000)) return;
         if (wifi_connect() == 0) return;
         /* the first try right after a homebrew starts often fails: retry soon */
-        sceKernelDelayThread(3 * 1000 * 1000);
+        nap(3000);
     }
 }
 
@@ -328,12 +518,12 @@ static void wifi_ensure(void)
 /* socket helpers                                                      */
 /* ------------------------------------------------------------------ */
 
-/* 1 = ready, 0 = timeout, < 0 = error or (shared) the program takes its network down */
+/* 1 = ready, 0 = timeout, < 0 = error or the program takes the network down */
 static int wait_fd(int s, short ev, int ms)
 {
     for (;;) {
         if (g_leaving) return -1;
-        int step = (g_shared && ms > 200) ? 200 : ms;
+        int step = (g_hooked && ms > 200) ? 200 : ms;
         SceNetInetPollfd p;
         p.fd = s; p.events = ev; p.revents = 0;
         int r = sceNetInetPoll(&p, 1, step);
@@ -605,7 +795,8 @@ static int cmd_input(int s, const rc_req *q)
 {
     unsigned int ms = q->b > RC_MAX_HOLD_MS ? RC_MAX_HOLD_MS : q->b;
     rcInput(q->a, ms, q->c);
-    if (ms) sceKernelDelayThread(ms * 1000);
+    /* the program shuts the network down: release and drop the client (no answer) */
+    if (ms && nap(ms)) { rcInput(0, 0, 0); return -1; }
     rcInput(0, 0, 0);
     sceKernelDelayThread(RELEASE_GAP_MS * 1000);  /* let the game see the release */
     return send_resp(s, 0, 0);
@@ -733,6 +924,7 @@ static void answer_discovery(int u)
 static int server_thread(SceSize args, void *argp)
 {
     (void)args; (void)argp;
+    g_rc_thid = sceKernelGetThreadId();
     read_config();
     if (g_in_game == 1) read_game_id();
     log_msg("start: mode=%s game=%s partition=%d wifi=%d port=%d free=%uKB", mode_name(),
@@ -753,33 +945,43 @@ static int server_thread(SceSize args, void *argp)
         log_msg("network belongs to the program (flags %d, state %d): shared mode", g_app_net, net_state());
     } else {
         /* "already initialized" if the XMB brought the network up */
-        log_msg("sceNetInit %08X", sceNetInit((g_in_game ? 48 : cfg.pool_kb) * 1024, cfg.net_priority, 0x1000, cfg.net_priority, 0x1000));
-        log_msg("sceNetInetInit %08X", sceNetInetInit());
-        log_msg("sceNetApctlInit %08X", sceNetApctlInit(0x1800, 48));
+        own_init(1);
+        /*
+         * A program may bring its network up later on our connection (ARK's
+         * FTP) and shut it down under our sockets: hook its term calls here
+         * too. Not in the XMB: there the system's network is left as it was.
+         */
+        if (g_in_game) { install_hooks(); g_own_first = 1; }
     }
 
     for (;;) {
+        if (g_leaving) {
+            int aside = step_aside();
+            if (g_own_first) own_restart(aside);
+            continue;
+        }
         if (g_shared) wait_shared(); else wifi_ensure();
+        if (g_leaving) continue;
         int l = open_listen();
         int u = open_udp();
         if (l < 0) {
             if (u >= 0) sceNetInetClose(u);
-            /* shared: the program may be bringing its network down; check often */
-            sceKernelDelayThread((g_shared ? 1 : 5) * 1000 * 1000);
+            /* the program may be bringing the network down; check often */
+            nap((g_shared ? 1 : 5) * 1000);
             continue;
         }
         log_msg("listening on %s:%d", g_ip, cfg.port);
         int poll_errors = 0;
-        while (!g_leaving && (g_shared ? shared_up() : wifi_up())) {
+        while (!g_leaving && (g_hooked ? shared_up() : wifi_up())) {
             SceNetInetPollfd p[2];
             int np = 1;
             p[0].fd = l; p[0].events = SCE_NET_INET_POLLIN; p[0].revents = 0;
             if (u >= 0) { p[1].fd = u; p[1].events = SCE_NET_INET_POLLIN; p[1].revents = 0; np = 2; }
-            int r = sceNetInetPoll(p, np, g_shared ? 200 : 5000);
+            int r = sceNetInetPoll(p, np, g_hooked ? 200 : 5000);
             if (r < 0) {
-                /* shared: the program's stack went away under our sockets */
-                if (g_shared && ++poll_errors >= 3) break;
-                sceKernelDelayThread(500 * 1000);
+                /* game or homebrew: the stack may have gone away under our sockets */
+                if (g_hooked && ++poll_errors >= 3) break;
+                nap(500);
                 continue;
             }
             poll_errors = 0;
@@ -798,8 +1000,15 @@ static int server_thread(SceSize args, void *argp)
         }
         sceNetInetClose(l);
         if (u >= 0) sceNetInetClose(u);
-        if (!g_leaving)
+        if (!g_leaving) {
             log_msg(g_shared ? "wifi gone, waiting for the program" : "wifi lost, reconnecting");
+            /*
+             * Own network in a game or homebrew: a program that disconnected
+             * our link is likely about to term the network; let it, rather
+             * than connect again under it.
+             */
+            if (!g_shared && g_hooked) nap(5000);
+        }
     }
     return 0;
 }

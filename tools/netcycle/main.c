@@ -3,8 +3,16 @@
  * homebrew with its own Wi-Fi (ARK's FTP), it loads the network modules,
  * connects, keeps the connection a while, then disconnects, terms and
  * unloads everything; three times, then it exits to the XMB. No buttons
- * needed. Log: ms0:/PSP/GAME/NETCYCLE/netcycle.log
+ * needed. Log: netcycle.log next to the EBOOT.
  * Hold times: first 75 s (the plugin starts after homebrew_delay), then 45 s.
+ *
+ * The same EBOOT in a folder named NETLATE (ms0:/PSP/GAME/NETLATE) tests the
+ * plugin's OWN network instead: it waits 60 s, so the plugin has brought its
+ * Wi-Fi up first (like ARK's FTP started from the launcher), and waits 40 s
+ * between cycles, so the plugin inits its network again in between.
+ * In a folder named NETQUICK it starts as late but waits only 8 s between
+ * cycles: the program brings the network up again while the plugin is still
+ * waiting after its term, and the plugin must use it, not init over it.
  */
 #include <pspkernel.h>
 #include <psputility.h>
@@ -19,7 +27,7 @@ PSP_MODULE_INFO("NetCycle", 0, 1, 0);
 PSP_MAIN_THREAD_ATTR(PSP_THREAD_ATTR_USER);
 PSP_HEAP_SIZE_KB(1024);
 
-static const char *LOG = "ms0:/PSP/GAME/NETCYCLE/netcycle.log";
+static char LOG[256] = "ms0:/PSP/GAME/NETCYCLE/netcycle.log";
 static unsigned int t0;
 
 static void say(const char *f, ...)
@@ -69,11 +77,26 @@ static int state(void)
     return r < 0 ? r : st;
 }
 
-int main(void)
+int main(int argc, char *argv[])
 {
+    int late = 0, quick = 0;
     t0 = sceKernelGetSystemTimeLow();
+    if (argc > 0 && argv[0] && strlen(argv[0]) < sizeof(LOG) - 16) {
+        char *slash = strrchr(argv[0], '/');
+        if (slash) {
+            int n = slash - argv[0] + 1;
+            memcpy(LOG, argv[0], n);
+            strcpy(LOG + n, "netcycle.log");
+        }
+        quick = strstr(argv[0], "NETQUICK") != NULL;
+        late = quick || strstr(argv[0], "NETLATE") != NULL;
+    }
     sceIoRemove(LOG);
-    say("netcycle start");
+    say("netcycle start%s", quick ? " (quick: the plugin's own network first, short gaps)" : late ? " (late: the plugin's own network first)" : "");
+    if (late) {
+        sceKernelDelayThread(60 * 1000 * 1000);
+        say("waited 60 s");
+    }
     int c;
     for (c = 1; c <= 3; c++) {
         say("cycle %d: load %08X %08X", c,
@@ -103,7 +126,7 @@ int main(void)
         say("net term %08X", sceNetTerm());
         say("unload inet %08X common %08X",
             sceUtilityUnloadNetModule(PSP_NET_MODULE_INET), sceUtilityUnloadNetModule(PSP_NET_MODULE_COMMON));
-        sceKernelDelayThread(8 * 1000 * 1000);
+        sceKernelDelayThread((late && !quick ? 40 : 8) * 1000 * 1000);
     }
     say("netcycle done, exit");
     sceKernelExitGame();

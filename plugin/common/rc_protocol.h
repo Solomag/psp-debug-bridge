@@ -12,7 +12,12 @@
 #ifndef RC_PROTOCOL_H
 #define RC_PROTOCOL_H
 
-#define RC_VERSION      "1.5"
+#define RC_VERSION      "1.6"
+
+/* rcNetLoad: the program loaded network modules while we were loading them; still loading after 10 s
+ * (the next call waits for that load and gives its result) */
+#define RC_NETLOAD_PROGRAM (-2)
+#define RC_NETLOAD_TIMEOUT (-3)
 #define RC_TCP_PORT     5560
 #define RC_UDP_PORT     5561
 

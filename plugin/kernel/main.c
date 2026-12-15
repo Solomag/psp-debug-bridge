@@ -1075,8 +1075,9 @@ static int battery_thread(SceSize args, void *argp)
 }
 
 /*
- * Shared network: the program owns the Wi-Fi and may shut it down and unload
- * the network modules at any time. Closing them under our open sockets (and
+ * Game or homebrew: a program may shut the network down and unload the
+ * network modules at any time, its own (shared) or the one it uses on our
+ * connection (own). Closing them under our open sockets (and
  * unloading code our thread is waiting in) froze the PSP. So the network
  * module hooks the program's term calls: the hook (in remotectrl_net.prx)
  * makes our thread close its sockets and step out first, then goes on to
@@ -1086,6 +1087,7 @@ static const struct { const char *mod, *lib; u32 nid; } s_net_fn[] = {
     { "sceNetApctl_Library", "sceNetApctl", 0xB3EDD0EC },   /* sceNetApctlTerm */
     { "sceNetInet_Library",  "sceNetInet",  0xA9ED66B9 },   /* sceNetInetTerm */
     { "sceNet_Library",      "sceNet",      0x281928A9 },   /* sceNetTerm */
+    { "sceNet_Library",      "sceNet",      0x39AF39A6 },   /* sceNetInit: a second init succeeds and resets the stack */
 };
 
 /* a jump or branch: cannot be moved into a trampoline */
@@ -1140,10 +1142,10 @@ int rcHookNet(int which, void *hook, u32 *tramp)
 }
 
 /* uid of the loaded inet module (a new one after the program reloads it), or 0 */
-int rcNetMod(void)
+int rcNetMod(int which)
 {
     int k1 = pspSdkSetK1(0);
-    SceModule *m = (SceModule *)sceKernelFindModuleByName("sceNetInet_Library");
+    SceModule *m = (SceModule *)sceKernelFindModuleByName(which ? "sceNet_Library" : "sceNetInet_Library");
     int r = m ? m->modid : 0;
     pspSdkSetK1(k1);
     return r;
@@ -1269,6 +1271,104 @@ static int load_and_start(const char *path, int pid, int argl, const void *args)
     return r < 0 ? r : m;
 }
 
+/*
+ * System network modules: skip the ones already loaded (games with
+ * multiplayer load them themselves: a second copy powered the PSP off), the
+ * rest go to their default partition. Only our own module goes to the chosen
+ * partition. Returns how many were loaded, or the first error if none was.
+ * quiet: after a program (no line for the ones already loaded); stops when
+ * a module the program loads meanwhile shows up (RC_NETLOAD_PROGRAM), rather
+ * than load a second copy.
+ */
+static int load_sys_net(int quiet)
+{
+    static const struct { const char *path, *name; } mods[] = {
+        { "flash0:/kd/ifhandle.prx",        "sceNetIfhandle_Service" },
+        { "flash0:/kd/pspnet.prx",          "sceNet_Library" },
+        { "flash0:/kd/pspnet_inet.prx",     "sceNetInet_Library" },
+        { "flash0:/kd/pspnet_apctl.prx",    "sceNetApctl_Library" },
+    };
+    unsigned int i;
+    int loaded = 0, err = 0;
+    unsigned int known = 0, j;          /* present at entry, or loaded by us */
+    for (j = 0; j < sizeof(mods) / sizeof(mods[0]); j++)
+        if (sceKernelFindModuleByName(mods[j].name)) known |= 1u << j;
+    for (i = 0; i < sizeof(mods) / sizeof(mods[0]); i++) {
+        if (quiet) {
+            /* after a program: one it loads meanwhile means the network is its again */
+            for (j = 0; j < sizeof(mods) / sizeof(mods[0]); j++)
+                if (!(known & (1u << j)) && sceKernelFindModuleByName(mods[j].name)) {
+                    log_msg("net modules: %s loaded by the program meanwhile", mods[j].name);
+                    return RC_NETLOAD_PROGRAM;
+                }
+        }
+        if (sceKernelFindModuleByName(mods[i].name)) {
+            if (!quiet) log_msg("%s already loaded", mods[i].name);
+            continue;
+        }
+        if (!quiet) log_msg("load %s ...", mods[i].path);
+        int r = load_and_start(mods[i].path, 0, 0, NULL);
+        /* loaded under another name (ifhandle after a program's term): go on */
+        if (r == (int)0x80020139 && quiet) continue;
+        log_msg("  %s -> %X, p2 max free %d KB", quiet ? mods[i].path : "", r,
+                (int)sceKernelPartitionMaxFreeMemSize(PSP_MEMORY_PARTITION_USER) / 1024);
+        if (r == (int)0x80020139) continue;
+        if (r < 0) { if (!err) err = r; continue; }   /* go on with the rest, as before 1.6 */
+        known |= 1u << i;
+        loaded++;
+    }
+    return loaded ? loaded : err;
+}
+
+/*
+ * Own network, after a program that used it shut it down and unloaded the
+ * system network modules (ARK's FTP): load them again, as at start. In a
+ * kernel thread like the first time; the caller waits up to 10 s.
+ */
+static volatile int s_netload_busy, s_netload_result, s_netload_unread;
+static volatile unsigned int s_netload_done;   /* sceKernelGetSystemTimeLow() when it ended */
+
+static int netload_thread(SceSize args, void *argp)
+{
+    (void)args; (void)argp;
+    s_netload_result = load_sys_net(1);
+    s_netload_done = sceKernelGetSystemTimeLow();
+    s_netload_unread = 1;
+    s_netload_busy = 0;
+    return sceKernelExitDeleteThread(0);
+}
+
+int rcNetLoad(void)
+{
+    int k1 = pspSdkSetK1(0), ret = 0, t;
+    /*
+     * Still busy after an earlier timeout, or done since: wait for that load
+     * and give its result. One that ended over 5 s ago (the caller was called
+     * away meanwhile) says nothing about now: load again.
+     */
+    if (s_netload_unread && !s_netload_busy && s_netload_result != RC_NETLOAD_PROGRAM   /* that one stays: shared is the safe side */
+        && sceKernelGetSystemTimeLow() - s_netload_done > 5u * 1000 * 1000)
+        s_netload_unread = 0;
+    if (!s_netload_busy && !s_netload_unread) {
+        s_netload_busy = 1;
+        SceUID th = sceKernelCreateThread("rc_netload", netload_thread, 0x20, 0x2000, 0, NULL);
+        if (th < 0 || sceKernelStartThread(th, 0, NULL) < 0) {
+            if (th >= 0) sceKernelDeleteThread(th);
+            s_netload_busy = 0;
+            ret = th < 0 ? th : -4;
+        }
+    }
+    if (ret == 0) {
+        for (t = 0; t < 1000 && s_netload_busy; t++)
+            sceKernelDelayThread(10 * 1000);
+        ret = s_netload_busy ? RC_NETLOAD_TIMEOUT : s_netload_result;
+        if (!s_netload_busy) s_netload_unread = 0;
+    }
+    if (ret != 0) log_msg("net modules loaded again: %X", ret);
+    pspSdkSetK1(k1);
+    return ret;
+}
+
 static int init_thread(SceSize args, void *argp)
 {
     (void)args; (void)argp;
@@ -1335,28 +1435,7 @@ static int init_thread(SceSize args, void *argp)
         log_msg("program's own network: apctl %d, adhoc %d", app_net & 1, app_net >> 1);
     }
 
-    /*
-     * System network modules: skip the ones already loaded (games with
-     * multiplayer load them themselves: a second copy powered the PSP off),
-     * the rest go to their default partition. Only our own module goes to
-     * the chosen partition.
-     */
-    static const struct { const char *path, *name; } mods[] = {
-        { "flash0:/kd/ifhandle.prx",        "sceNetIfhandle_Service" },
-        { "flash0:/kd/pspnet.prx",          "sceNet_Library" },
-        { "flash0:/kd/pspnet_inet.prx",     "sceNetInet_Library" },
-        { "flash0:/kd/pspnet_apctl.prx",    "sceNetApctl_Library" },
-    };
-    unsigned int i;
-    for (i = 0; i < sizeof(mods) / sizeof(mods[0]); i++) {
-        if (sceKernelFindModuleByName(mods[i].name)) {
-            log_msg("%s already loaded", mods[i].name);
-            continue;
-        }
-        log_msg("load %s ...", mods[i].path);
-        log_msg("  -> %X, p2 max free %d KB", load_and_start(mods[i].path, 0, 0, NULL),
-                (int)sceKernelPartitionMaxFreeMemSize(PSP_MEMORY_PARTITION_USER) / 1024);
-    }
+    load_sys_net(0);
 
     char path[MAX_PATH_LEN + 32], arg[MAX_PATH_LEN + 48];
     strcpy(path, g_dir);

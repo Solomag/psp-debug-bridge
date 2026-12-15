@@ -12,7 +12,7 @@
 #ifndef RC_PROTOCOL_H
 #define RC_PROTOCOL_H
 
-#define RC_VERSION      "1.4"
+#define RC_VERSION      "1.5"
 #define RC_TCP_PORT     5560
 #define RC_UDP_PORT     5561
 
@@ -38,6 +38,7 @@ enum {
     RC_CMD_PS      = 15, /* -> chunked text lines, see rcPsItem */
     RC_CMD_LOAD    = 16, /* a = path length, b = RC_LOAD_*; path follows; status = module id or error */
     RC_CMD_PAD     = 17, /* like INPUT but replies at once: hold a until b ms from now (live view) */
+    RC_CMD_FPS     = 18, /* a = window ms (100..10000); -> 3 x u32: flips, vblanks, elapsed us */
 };
 
 #define RC_LOAD_START   0   /* load and start a .prx */

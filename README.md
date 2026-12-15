@@ -27,6 +27,8 @@ Tested on a PSP 2000/3000 running 6.61 with ARK-5 (5.3.0) and cIPL, in the XMB, 
 | — | `psp load x.prx [stop]` (load or unload a module without a reboot) |
 | — | `psp screen off/on` (backlight off with Wi-Fi kept on; the PSP has no wake-on-LAN) |
 | — | `psp plugins / settings` (switch ARK plugins and settings on or off) |
+| — | `psp fps` (frame rate of the game or the XMB) |
+| — | `psp script file.txt` (run psp commands from a file, stop at the first error) |
 
 `psp` here means `python pc/psp.py` (or the `pc/psp` / `pc/psp.cmd` wrappers; put `pc/` on PATH to type just `psp`). Run `psp --help` for the full list.
 
@@ -38,6 +40,10 @@ The plugin has two parts:
 - `remotectrl_net.prx` is a user module. It connects to a saved Wi-Fi profile and serves one PC client on TCP port 5560. Screenshots are zlib-compressed. The PSP also answers a UDP `RCFIND` broadcast on port 5561.
 
 In games, the network starts after a delay (`game_delay`), and only if enough memory is free (`min_memory_kb`). The TCP buffers are kept small so they fit into a game's small network memory pool. For homebrew, a small memory reserve is held at start and handed to the network later.
+
+Some programs bring up Wi-Fi themselves: web browsers, FTP servers, online games. If a game or homebrew has loaded the Wi-Fi (access point) library itself by the time the plugin starts, the plugin does not connect at all. It waits until the program has connected to an access point, then opens its own ports on that connection. It never initializes, connects or disconnects the program's network. `psp ping` then shows `net=shared`. When the program shuts its network down, the plugin lets go first: it hooks the program's term calls (`sceNetApctlTerm`, `sceNetInetTerm`, `sceNetTerm`), closes its sockets and stays out until the program brings the network up again. Without that, a program unloading its network modules under the plugin froze the PSP. Ad-hoc play is not supported; a game that only loads the ad-hoc library gets the plugin's own Wi-Fi as usual.
+
+`psp fps` looks at the frame buffer once per vertical blank (about 60 times a second) and counts how often it changes. A program that flips two buffers shows its real frame rate, up to 60. A still screen, or a program that draws into the shown buffer without flipping, shows 0.
 
 ## Install
 
@@ -84,6 +90,43 @@ Settings in `remotectrl.ini`:
 
 The PC tool always uses TCP 5560 and UDP 5561, so leave `port` at 5560.
 
+## Example: testing a plugin
+
+Each round of testing your own plugin is the same steps: copy the new build, turn it on, reboot, start a game, wait, press buttons, take a screenshot, then turn the plugin off again so the PSP is clean for the next round. Put those steps in a file and run it with `psp script`. A person can run it after every build, and so can a CI job or an AI agent.
+
+Before the first run, add a line for your plugin to `PLUGINS.TXT` once (for example `game, ms0:/SEPLUGINS/myplugin.prx, off`). `psp plugins on/off` only switches lines that are already there.
+
+`test_myplugin.txt`:
+
+```
+# new build, switched on
+put build/myplugin.prx ms0:/SEPLUGINS/myplugin.prx
+plugins on myplugin
+reboot
+wait 120
+
+# start the game and get to its title menu
+run ms0:/ISO/MyGame.iso
+wait 180          # in a game the plugin answers after game_delay plus startup, ~45 s
+sleep 5
+press start
+sleep 2
+shot shots/myplugin_title.png
+fps 2
+get ms0:/myplugin.log shots/myplugin.log
+
+# switched off again for the next round
+plugins off myplugin
+reboot
+wait 120
+```
+
+```
+python pc/psp.py script test_myplugin.txt
+```
+
+Each line is one `psp` command without the `psp`. Text after `#` is a comment. `sleep N` pauses for N seconds. The script stops at the first command that fails and exits with code 1, so a CI job sees the failure. A line can carry its own `--ms`, for example `press x --ms 100`. The address comes from `psp --ip ... script`. Then look at the screenshot and the log, or let the agent look at them, and fix the plugin for the next round.
+
 ## Build
 
 You need [PSPDEV](https://pspdev.github.io); built with release v20261203, whose SDK has the ARK `systemctrl` headers and libraries.
@@ -106,6 +149,8 @@ On Windows, build from WSL. `tools/testprx` is a small test module for `psp load
 
 None of these was used as code for this project.
 
+- [RemotePSP](https://github.com/noxxUY/RemotePSP) (Wi-Fi): streams the PSP screen to a PC, in the XMB and in games. It also uses a kernel plugin plus a network module. Its design was studied while making RemoteControl, but no code was taken; it has no license. It is view only: no buttons, files or commands.
+- [PSP-Stream](https://github.com/k7vinilstorage/PSP-Stream) (Wi-Fi) works the other way round: the PC screen goes to the PSP, and the PSP's buttons go back to the PC. The PSP is a remote screen and gamepad for the PC.
 - [PSPLink](https://github.com/pspdev/psplinkusb) (USB). Version [2.0](https://github.com/173210/psplink) also has a Wi-Fi netshell. It is the classic developer shell: file access, loading prx modules, module and thread lists, reset. It needs a USB cable, or the old 1.5 kernel for its Wi-Fi mode, and has no live view or button input.
 - [RemoteJoyLite](https://github.com/PSP-Archive/RemoteJoyLite) and [RemoteJoy+](https://github.com/luqmana/RemoteJoyPlus) (USB): PSP screen on the PC and input from the PC.
 - [pspurp-link](https://github.com/cosh03/pspurp-link) (USB): PSPLink-based, with remote input for automated tests.
@@ -129,7 +174,10 @@ RemoteControl — плагин для PSP (ARK-5) и утилита для ПК:
 - запуск ISO/CSO и EBOOT;
 - перезагрузку и выключение;
 - лог батареи;
-- список модулей и потоков, загрузку своих .prx без перезагрузки.
+- список модулей и потоков, загрузку своих .prx без перезагрузки;
+- частоту кадров (`psp fps`) и сценарии из файла (`psp script`); пример проверки своего плагина — в разделе «Example: testing a plugin».
+
+Если программа сама поднимает Wi-Fi (браузер, FTP, онлайн-игра), плагин не подключается сам: он ждёт её подключения и работает поверх него. Когда программа выключает сеть, плагин сперва закрывает свои соединения и ждёт, пока она не включит сеть снова. Ad-hoc не поддерживается.
 
 Проверено на PSP 2000/3000, 6.61 ARK-5 (5.3.0) + cIPL.
 

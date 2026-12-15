@@ -39,6 +39,9 @@ int rcInfo(int *out, int n);
 int rcScreen(int on);
 int rcPsItem(int kind, int idx, char *out, int max);
 int rcLoad(const char *path, int op);
+int rcFps(int ms, int *out);
+int rcHookNet(int which, void *hook, unsigned int *tramp);
+int rcNetMod(void);
 
 #define W 480
 #define H 272
@@ -51,6 +54,10 @@ static int  g_in_game;
 static int  g_partition = PSP_MEMORY_PARTITION_USER;
 static char g_game[16] = "-";
 static char g_ip[16] = "?";
+static int  g_app_net;     /* from the kernel part: 1 = program loaded apctl, 2 = ad-hoc (log only) */
+static int  g_shared;      /* the program owns the Wi-Fi: never init / connect / disconnect */
+static volatile int g_leaving;  /* shared: the program is shutting its network down */
+static volatile int g_idle;     /* shared: our thread holds no sockets and stays out */
 
 static struct {
     int wifi;          /* profile number, 0 = first saved one */
@@ -134,10 +141,116 @@ static void read_game_id(void)
 /* Wi-Fi                                                               */
 /* ------------------------------------------------------------------ */
 
+/* apctl state, or -1 if apctl is not initialized (by us or the program) */
+static int net_state(void)
+{
+    int st = 0;
+    return sceNetApctlGetState(&st) == 0 ? st : -1;
+}
+
 static int wifi_up(void)
 {
-    int st;
-    return sceNetApctlGetState(&st) == 0 && st == PSP_NET_APCTL_STATE_GOT_IP;
+    return net_state() == PSP_NET_APCTL_STATE_GOT_IP;
+}
+
+static void read_ip(void)
+{
+    SceNetApctlInfo info;
+    memset(&info, 0, sizeof(info));
+    if (sceNetApctlGetInfo(PSP_NET_APCTL_INFO_IP, &info) == 0) {
+        strncpy(g_ip, info.ip, sizeof(g_ip) - 1);
+        g_ip[sizeof(g_ip) - 1] = 0;
+    }
+}
+
+/*
+ * Shared network: is the program's connection still up? While the program
+ * uses apctl, GetState from our thread mostly fails (80410005 under ARK's
+ * FTP) although the link is fine: a failed call tells nothing. Only a state
+ * read as other than GOT_IP counts as gone; when the program shuts its
+ * network down, our socket calls fail as well (see the callers).
+ */
+static int shared_up(void)
+{
+    static int logged;
+    int st = 0, r = sceNetApctlGetState(&st);
+    if (r == 0)
+        return st == PSP_NET_APCTL_STATE_GOT_IP;
+    if (!logged) { log_msg("shared wifi: GetState %08X (ignored)", r); logged = 1; }
+    return 1;
+}
+
+/*
+ * Shared network: when the program shuts its network down (apctl, inet or
+ * net term) and maybe unloads the modules, our sockets must be closed and our
+ * thread out of that code first: closing them under us froze the PSP. The
+ * kernel part patches the three term functions to jump here; the program's
+ * thread waits until ours lets go, then runs the real function through the
+ * trampoline (the 2 moved instructions and a jump back).
+ */
+static unsigned int g_tramp[3][4] __attribute__((aligned(16)));
+
+static void let_go(void)
+{
+    int t;
+    g_leaving = 1;
+    /* up to 12 s: a command in progress (fps takes up to 10 s) ends first */
+    for (t = 0; t < 1200 && !g_idle; t++)
+        sceKernelDelayThread(10 * 1000);
+}
+static int hk_apctl_term(void) { let_go(); return ((int (*)(void))g_tramp[0])(); }
+static int hk_inet_term(void)  { let_go(); return ((int (*)(void))g_tramp[1])(); }
+static int hk_net_term(void)   { let_go(); return ((int (*)(void))g_tramp[2])(); }
+
+static void install_hooks(void)
+{
+    static void *const h[3] = { (void *)hk_apctl_term, (void *)hk_inet_term, (void *)hk_net_term };
+    int i;
+    for (i = 0; i < 3; i++)
+        rcHookNet(i, h[i], g_tramp[i]);
+}
+
+/*
+ * Our sockets are closed: tell the waiting hook, then touch nothing of the
+ * network while the program terms and maybe unloads it. Resume when the
+ * modules are loaded anew, or after 20 s when the program keeps them.
+ */
+static void step_aside(void)
+{
+    int uid = rcNetMod(), t, anew = 0;
+    log_msg("program shuts its network down: sockets closed, waiting");
+    g_idle = 1;
+    for (t = 0; ; t++) {
+        sceKernelDelayThread(1000 * 1000);
+        int m = rcNetMod();
+        if (m == 0) { uid = 0; continue; }          /* unloaded: wait for it to come back */
+        if (m != uid) { anew = 1; sceKernelDelayThread(2 * 1000 * 1000); break; }
+        if (t >= 20) break;
+    }
+    log_msg("program's network modules: %s", anew ? "loaded again" : "kept");
+    g_leaving = 0;
+    g_idle = 0;
+}
+
+/*
+ * Shared network: the program brings Wi-Fi up and down itself. Wait for its
+ * access point connection; touch nothing (no init, connect or disconnect).
+ */
+static void wait_shared(void)
+{
+    int last = -2;
+    for (;;) {
+        if (g_leaving) { step_aside(); last = -2; continue; }
+        int st = net_state();
+        if (st != last) { log_msg("shared wifi: state %d", st); last = st; }
+        if (st == PSP_NET_APCTL_STATE_GOT_IP) {
+            read_ip();
+            log_msg("shared wifi: up, ip %s", g_ip);
+            install_hooks();
+            return;
+        }
+        sceKernelDelayThread(1000 * 1000);
+    }
 }
 
 static int pick_profile(void)
@@ -177,10 +290,7 @@ static int wifi_connect(void)
         if (sceNetApctlGetState(&st) < 0) break;
         if (st != last) { log_msg("wifi: state %d", st); last = st; }
         if (st == PSP_NET_APCTL_STATE_GOT_IP) {
-            SceNetApctlInfo info;
-            if (sceNetApctlGetInfo(PSP_NET_APCTL_INFO_IP, &info) == 0) {
-                strncpy(g_ip, info.ip, sizeof(g_ip) - 1);
-            }
+            read_ip();
             log_msg("wifi: up, ip %s", g_ip);
             return 0;
         }
@@ -208,13 +318,20 @@ static void wifi_ensure(void)
 /* socket helpers                                                      */
 /* ------------------------------------------------------------------ */
 
+/* 1 = ready, 0 = timeout, < 0 = error or (shared) the program takes its network down */
 static int wait_fd(int s, short ev, int ms)
 {
-    SceNetInetPollfd p;
-    p.fd = s; p.events = ev; p.revents = 0;
-    int r = sceNetInetPoll(&p, 1, ms);
-    if (r <= 0) return r;
-    return (p.revents & (ev | SCE_NET_INET_POLLHUP | SCE_NET_INET_POLLERR)) ? 1 : 0;
+    for (;;) {
+        if (g_leaving) return -1;
+        int step = (g_shared && ms > 200) ? 200 : ms;
+        SceNetInetPollfd p;
+        p.fd = s; p.events = ev; p.revents = 0;
+        int r = sceNetInetPoll(&p, 1, step);
+        if (r < 0) return r;
+        if (r > 0) return (p.revents & (ev | SCE_NET_INET_POLLHUP | SCE_NET_INET_POLLERR)) ? 1 : 0;
+        ms -= step;
+        if (ms <= 0) return 0;
+    }
 }
 
 static int send_all(int s, const void *buf, int len)
@@ -265,8 +382,8 @@ static const char *mode_name(void)
 static int info_text(char *buf, int max)
 {
     int st = rcStatus();
-    return snprintf(buf, max, "RemoteControl %s mode=%s game=%s ip=%s hooks=%d vsh=%d part=%d free=%uKB",
-                    RC_VERSION, mode_name(), g_game, g_ip, st & 0xFF, (st >> 8) & 1, g_partition,
+    return snprintf(buf, max, "RemoteControl %s mode=%s game=%s ip=%s net=%s hooks=%d vsh=%d part=%d free=%uKB",
+                    RC_VERSION, mode_name(), g_game, g_ip, g_shared ? "shared" : "own", st & 0xFF, (st >> 8) & 1, g_partition,
                     (unsigned)(sceKernelMaxFreeMemSize() / 1024));
 }
 
@@ -415,11 +532,11 @@ static int cmd_info(int s)
         ms_total_mb = ms.max_clusters / 1024 * cl_kb + (ms.max_clusters % 1024) * cl_kb / 1024;
     }
     int n = snprintf(t, sizeof(t),
-        "version=%s\nmode=%s\ngame=%s\nip=%s\n"
+        "version=%s\nmode=%s\ngame=%s\nip=%s\nnet=%s\n"
         "battery=%d%%\nbattery_minutes=%d\nbattery_mv=%d\nbattery_temp=%d\nbattery_present=%d\n"
         "charging=%d\nac=%d\ncpu_mhz=%d\nbus_mhz=%d\nfirmware=%X\nhen_api=%X\nhen_api_minor=%X\napitype=%X\n"
         "ms_free_mb=%u\nms_total_mb=%u\nram_free_kb=%u\n",
-        RC_VERSION, mode_name(), g_game, g_ip,
+        RC_VERSION, mode_name(), g_game, g_ip, g_shared ? "shared" : "own",
         v[RC_INFO_BATT_PERCENT], v[RC_INFO_BATT_MINUTES], v[RC_INFO_BATT_MV], v[RC_INFO_BATT_TEMP],
         v[RC_INFO_BATT_EXISTS], v[RC_INFO_CHARGING], v[RC_INFO_AC], v[RC_INFO_CPU_MHZ], v[RC_INFO_BUS_MHZ],
         v[RC_INFO_FW], v[RC_INFO_HEN], v[RC_INFO_HEN_MINOR], v[RC_INFO_APITYPE],
@@ -484,10 +601,27 @@ static int cmd_input(int s, const rc_req *q)
     return send_resp(s, 0, 0);
 }
 
+/* FPS: a = window ms; payload flips, vblanks, elapsed us */
+static int cmd_fps(int s, const rc_req *q)
+{
+    int v[3] = { 0, 0, 0 };
+    int r = rcFps((int)(q->a ? q->a : 1000), v);
+    if (r < 0) return send_resp(s, r, 0);
+    r = send_resp(s, 0, sizeof(v));
+    return r == 0 ? send_all(s, v, sizeof(v)) : r;
+}
+
 static void serve_client(int c)
 {
     rc_req q;
     for (;;) {
+        if (g_shared) {
+            /* the program may take its network down: check each second, let go at once */
+            int t, ready = 0;
+            for (t = 0; t < 30 && !ready && shared_up(); t++)
+                ready = wait_fd(c, SCE_NET_INET_POLLIN, 1000);
+            if (ready <= 0) break;
+        }
         if (recv_all(c, &q, sizeof(q), 30000) < 0) break;
         if (q.magic != RC_REQ_MAGIC) { send_resp(c, -2, 0); break; }
         int r = 0;
@@ -516,6 +650,7 @@ static void serve_client(int c)
         case RC_CMD_PS:      r = cmd_ps(c); break;
         case RC_CMD_LOAD:    r = cmd_load(c, &q); break;
         case RC_CMD_PAD:     r = cmd_pad(c, &q); break;
+        case RC_CMD_FPS:     r = cmd_fps(c, &q); break;
         default:           r = send_resp(c, -1, 0); break;
         }
         if (r < 0) break;
@@ -593,24 +728,51 @@ static int server_thread(SceSize args, void *argp)
     log_msg("start: mode=%s game=%s partition=%d wifi=%d port=%d free=%uKB", mode_name(),
             g_game, g_partition, cfg.wifi, cfg.port, (unsigned)(sceKernelMaxFreeMemSize() / 1024));
 
-    /* "already initialized" if the XMB or the game brought the network up */
-    log_msg("sceNetInit %08X", sceNetInit((g_in_game ? 48 : cfg.pool_kb) * 1024, cfg.net_priority, 0x1000, cfg.net_priority, 0x1000));
-    log_msg("sceNetInetInit %08X", sceNetInetInit());
-    log_msg("sceNetApctlInit %08X", sceNetApctlInit(0x1800, 48));
+    /*
+     * In a game or homebrew that loaded the Wi-Fi (access point) library
+     * itself (the kernel part looked before loading it), the network is the
+     * program's: our own init would make its init fail, our connect would
+     * take its Wi-Fi. A program cannot have initialized apctl without having
+     * loaded it, so the flag is enough. The ad-hoc flag alone does not count:
+     * games with ad-hoc multiplayer (Patapon 2) load that library at start
+     * and mostly play offline. Ad-hoc play is not supported.
+     */
+    log_msg("apctl state before init: %d", net_state());
+    if (g_in_game && (g_app_net & 1)) {
+        g_shared = 1;
+        log_msg("network belongs to the program (flags %d, state %d): shared mode", g_app_net, net_state());
+    } else {
+        /* "already initialized" if the XMB brought the network up */
+        log_msg("sceNetInit %08X", sceNetInit((g_in_game ? 48 : cfg.pool_kb) * 1024, cfg.net_priority, 0x1000, cfg.net_priority, 0x1000));
+        log_msg("sceNetInetInit %08X", sceNetInetInit());
+        log_msg("sceNetApctlInit %08X", sceNetApctlInit(0x1800, 48));
+    }
 
     for (;;) {
-        wifi_ensure();
+        if (g_shared) wait_shared(); else wifi_ensure();
         int l = open_listen();
         int u = open_udp();
-        if (l < 0) { sceKernelDelayThread(5 * 1000 * 1000); if (u >= 0) sceNetInetClose(u); continue; }
+        if (l < 0) {
+            if (u >= 0) sceNetInetClose(u);
+            /* shared: the program may be bringing its network down; check often */
+            sceKernelDelayThread((g_shared ? 1 : 5) * 1000 * 1000);
+            continue;
+        }
         log_msg("listening on %s:%d", g_ip, cfg.port);
-        while (wifi_up()) {
+        int poll_errors = 0;
+        while (!g_leaving && (g_shared ? shared_up() : wifi_up())) {
             SceNetInetPollfd p[2];
             int np = 1;
             p[0].fd = l; p[0].events = SCE_NET_INET_POLLIN; p[0].revents = 0;
             if (u >= 0) { p[1].fd = u; p[1].events = SCE_NET_INET_POLLIN; p[1].revents = 0; np = 2; }
-            int r = sceNetInetPoll(p, np, 5000);
-            if (r < 0) { sceKernelDelayThread(500 * 1000); continue; }
+            int r = sceNetInetPoll(p, np, g_shared ? 200 : 5000);
+            if (r < 0) {
+                /* shared: the program's stack went away under our sockets */
+                if (g_shared && ++poll_errors >= 3) break;
+                sceKernelDelayThread(500 * 1000);
+                continue;
+            }
+            poll_errors = 0;
             if (np == 2 && (p[1].revents & SCE_NET_INET_POLLIN)) answer_discovery(u);
             if (p[0].revents & SCE_NET_INET_POLLIN) {
                 struct sockaddr_in from;
@@ -624,14 +786,15 @@ static int server_thread(SceSize args, void *argp)
                 }
             }
         }
-        log_msg("wifi lost, reconnecting");
         sceNetInetClose(l);
         if (u >= 0) sceNetInetClose(u);
+        if (!g_leaving)
+            log_msg(g_shared ? "wifi gone, waiting for the program" : "wifi lost, reconnecting");
     }
     return 0;
 }
 
-/* argument: "<folder>|xmb|<partition>" or "<folder>|game|<partition>" */
+/* argument: "<folder>|xmb|game|hbw|<partition>|<name>|<program net flags>" */
 /*
  * Without this the loader gives module_start a 256 KB stack: more than a game
  * leaves free, so loading failed with "no memory" even for a 9 KB module.
@@ -654,6 +817,11 @@ int module_start(SceSize args, void *argp)
                 char *bar3 = strchr(bar2 + 1, '|');
                 if (bar3) {
                     *bar3 = 0;
+                    char *bar4 = strchr(bar3 + 1, '|');
+                    if (bar4) {
+                        *bar4 = 0;
+                        g_app_net = atoi(bar4 + 1);
+                    }
                     if (bar3[1] && bar3[1] != '-') {
                         strncpy(g_game, bar3 + 1, sizeof(g_game) - 1);
                         g_game[sizeof(g_game) - 1] = 0;

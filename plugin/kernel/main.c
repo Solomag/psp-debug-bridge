@@ -1074,6 +1074,118 @@ static int battery_thread(SceSize args, void *argp)
     return 0;
 }
 
+/*
+ * Shared network: the program owns the Wi-Fi and may shut it down and unload
+ * the network modules at any time. Closing them under our open sockets (and
+ * unloading code our thread is waiting in) froze the PSP. So the network
+ * module hooks the program's term calls: the hook (in remotectrl_net.prx)
+ * makes our thread close its sockets and step out first, then goes on to
+ * the real function through a trampoline in that module.
+ */
+static const struct { const char *mod, *lib; u32 nid; } s_net_fn[] = {
+    { "sceNetApctl_Library", "sceNetApctl", 0xB3EDD0EC },   /* sceNetApctlTerm */
+    { "sceNetInet_Library",  "sceNetInet",  0xA9ED66B9 },   /* sceNetInetTerm */
+    { "sceNet_Library",      "sceNet",      0x281928A9 },   /* sceNetTerm */
+};
+
+/* a jump or branch: cannot be moved into a trampoline */
+static int is_branch(u32 i)
+{
+    u32 op = i >> 26;
+    if (op == 0) return (i & 0x3F) == 8 || (i & 0x3F) == 9;           /* jr, jalr */
+    if (op == 16 || op == 17 || op == 18) return ((i >> 21) & 0x1F) == 8;   /* bc0/bc1/bc2 */
+    return op == 1 || (op >= 2 && op <= 7) || (op >= 20 && op <= 23);
+}
+
+/*
+ * Patch function `which` of s_net_fn to jump to `hook`; tramp (4 words, in
+ * the caller's module) gets the 2 moved instructions and a jump back.
+ * 0 = patched, 1 = already ours, < 0 = not possible (left alone).
+ */
+int rcHookNet(int which, void *hook, u32 *tramp)
+{
+    int k1 = pspSdkSetK1(0), ret;
+    u32 h = (u32)hook, t = (u32)tramp, f = 0;
+    if (which < 0 || which >= (int)(sizeof(s_net_fn) / sizeof(s_net_fn[0]))
+        || !user_range_ok(hook, 4) || !user_range_ok(tramp, 16) || (h & 3) || (t & 3)) {
+        ret = -1;
+    } else if (!(f = sctrlHENFindFunction(s_net_fn[which].mod, s_net_fn[which].lib, s_net_fn[which].nid))) {
+        ret = -2;
+    } else if (!user_range_ok((void *)f, 8) || ((f ^ h) & 0xF0000000) || ((f ^ t) & 0xF0000000)) {
+        ret = -3;
+    } else {
+        u32 jh = 0x08000000 | ((h >> 2) & 0x03FFFFFF);
+        u32 i0 = _lw(f), i1 = _lw(f + 4);
+        if (i0 == jh) {
+            ret = 1;
+        } else if (is_branch(i0) || is_branch(i1)) {
+            ret = -4;
+        } else {
+            tramp[0] = i0;
+            tramp[1] = i1;
+            tramp[2] = 0x08000000 | (((f + 8) >> 2) & 0x03FFFFFF);
+            tramp[3] = 0;                                   /* delay slot */
+            sceKernelDcacheWritebackAll();
+            sceKernelIcacheInvalidateAll();
+            _sw(jh, f);
+            _sw(0, f + 4);
+            sceKernelDcacheWritebackAll();
+            sceKernelIcacheInvalidateAll();
+            ret = 0;
+        }
+    }
+    log_msg("net hook %d at %X: %d", which, f, ret);
+    pspSdkSetK1(k1);
+    return ret;
+}
+
+/* uid of the loaded inet module (a new one after the program reloads it), or 0 */
+int rcNetMod(void)
+{
+    int k1 = pspSdkSetK1(0);
+    SceModule *m = (SceModule *)sceKernelFindModuleByName("sceNetInet_Library");
+    int r = m ? m->modid : 0;
+    pspSdkSetK1(k1);
+    return r;
+}
+
+/*
+ * Frame rate: for ms milliseconds look at the frame buffer the game (or the
+ * XMB) set, once per vblank, and count how often its address changes. A
+ * double-buffered program flips once per frame drawn; a still screen or one
+ * drawn in place counts 0. No hook: nothing in the program changes.
+ * out = { flips, vblanks, elapsed us }. Returns 0 or < 0.
+ */
+int rcFps(int ms, int *out)
+{
+    int k1 = pspSdkSetK1(0);
+    int ret = -1;
+    if (ms < 100) ms = 100;
+    if (ms > 10000) ms = 10000;
+    if (user_range_ok(out, 12)) {
+        void *last = NULL;
+        int bw, pf, flips = 0, vbl = 0;
+        sceDisplayWaitVblankStart();
+        sceDisplayGetFrameBuf(&last, &bw, &pf, PSP_DISPLAY_SETBUF_IMMEDIATE);
+        unsigned int t0 = sceKernelGetSystemTimeLow(), dt;
+        do {
+            void *t = NULL;
+            sceDisplayWaitVblankStart();
+            sceDisplayGetFrameBuf(&t, &bw, &pf, PSP_DISPLAY_SETBUF_IMMEDIATE);
+            if (t != last) flips++;
+            last = t;
+            vbl++;
+            dt = sceKernelGetSystemTimeLow() - t0;
+        } while (dt < (unsigned int)ms * 1000);
+        out[0] = flips;
+        out[1] = vbl;
+        out[2] = (int)dt;
+        ret = 0;
+    }
+    pspSdkSetK1(k1);
+    return ret;
+}
+
 /* Kernel status for PING: hooks | (vsh hook << 8) */
 int rcStatus(void)
 {
@@ -1212,6 +1324,18 @@ static int init_thread(SceSize args, void *argp)
     }
 
     /*
+     * Did the program load the Wi-Fi (access point) library itself? Then the
+     * network module must not init or connect: it only uses a connection the
+     * program brings up (see remotectrl_net.prx). Ad-hoc is only logged.
+     */
+    int app_net = 0;
+    if (!xmb) {
+        if (sceKernelFindModuleByName("sceNetApctl_Library")) app_net |= 1;
+        if (sceKernelFindModuleByName("sceNetAdhocctl_Library")) app_net |= 2;
+        log_msg("program's own network: apctl %d, adhoc %d", app_net & 1, app_net >> 1);
+    }
+
+    /*
      * System network modules: skip the ones already loaded (games with
      * multiplayer load them themselves: a second copy powered the PSP off),
      * the rest go to their default partition. Only our own module goes to
@@ -1234,7 +1358,7 @@ static int init_thread(SceSize args, void *argp)
                 (int)sceKernelPartitionMaxFreeMemSize(PSP_MEMORY_PARTITION_USER) / 1024);
     }
 
-    char path[MAX_PATH_LEN + 32], arg[MAX_PATH_LEN + 40];
+    char path[MAX_PATH_LEN + 32], arg[MAX_PATH_LEN + 48];
     strcpy(path, g_dir);
     strcat(path, "remotectrl_net.prx");
     strcpy(arg, g_dir);
@@ -1245,6 +1369,10 @@ static int init_thread(SceSize args, void *argp)
     }
     strcat(arg, "|");
     strcat(arg, name);
+    {
+        char t[3] = { '|', '0' + app_net, 0 };
+        strcat(arg, t);
+    }
     log_msg("load net into partition %d ...", cfg.partition);
     log_msg("  -> %X, p2 max free %d KB", load_and_start(path, cfg.partition, strlen(arg) + 1, arg),
             (int)sceKernelPartitionMaxFreeMemSize(PSP_MEMORY_PARTITION_USER) / 1024);

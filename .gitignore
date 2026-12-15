@@ -15,3 +15,7 @@ battery/
 pc/psp.json
 __pycache__/
 *.zip
+tools/netcycle/*.o
+tools/netcycle/*.elf
+tools/netcycle/*.SFO
+tools/netcycle/EBOOT.PBP

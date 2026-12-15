@@ -32,6 +32,9 @@ Usage (python -X utf8 psp.py ...):
   psp load PSP_PATH.prx stop    stop and unload it (only modules loaded with psp load)
   psp view [full] [N]           live picture in a window (half size frames; full = 480x272, slower);
                                 keys held in the window are held on the PSP; N = quit after N frames
+  psp fps [S]                   frame rate on the PSP, measured over S seconds (default 1, max 10)
+  psp script FILE               run psp commands from a file, one per line; # starts a comment;
+                                stops at the first error. Also: sleep S (seconds, may be 0.5)
 
 Options: --ip A.B.C.D (else PSP_IP env, else last known address, else discovery),
          --ms N (press length, default 300).
@@ -57,7 +60,7 @@ RESP_MAGIC = 0x31525250
 CHUNKED = 0xFFFFFFFF
 CMD_PING, CMD_SHOT, CMD_INPUT, CMD_HOME, CMD_EXIT, CMD_GETFILE, CMD_PUTFILE = 1, 2, 3, 4, 5, 6, 7
 CMD_DELETE, CMD_LIST, CMD_MKDIR, CMD_INFO, CMD_REBOOT, CMD_RUN, CMD_SCREEN = 8, 9, 10, 11, 12, 13, 14
-CMD_PS, CMD_LOAD, CMD_PAD = 15, 16, 17
+CMD_PS, CMD_LOAD, CMD_PAD, CMD_FPS = 15, 16, 17, 18
 LOAD_START, LOAD_STOP = 0, 1
 LOAD_ERRORS = {
     -2: "path empty or too long", -3: "an earlier load/stop is still running",
@@ -182,6 +185,8 @@ class Psp:
         self.explicit = ip or os.environ.get("PSP_IP")
         self.ip = self.explicit or load_state().get("ip")
         self.sock: socket.socket | None = None
+        self.last_io = 0.0
+        self.left_at: float | None = None   # when reboot/run/exit was sent
 
     def connect(self) -> None:
         last: Exception | None = None
@@ -224,10 +229,19 @@ class Psp:
         return bytes(buf)
 
     def request(self, cmd: int, a: int = 0, b: int = 0, c: int = 0, extra: bytes = b"") -> tuple[int, bytes]:
+        # the PSP drops a client after 30 s without a request (e.g. a long sleep in a script)
+        if self.sock and time.monotonic() - self.last_io > 25:
+            self.close()
         if not self.sock:
             self.connect()
         assert self.sock
         self.sock.sendall(struct.pack("<5I", REQ_MAGIC, cmd, a, b, c) + extra)
+        try:
+            return self._reply()
+        finally:
+            self.last_io = time.monotonic()
+
+    def _reply(self) -> tuple[int, bytes]:
         magic, status, length = struct.unpack("<IiI", self._recv(12))
         if magic != RESP_MAGIC:
             raise PspError(f"bad reply magic {magic:#x}")
@@ -284,6 +298,19 @@ class Psp:
             elif len(f) == 8:
                 (mods if f[0] == "M" else threads).append(f[1:])
         return mods, threads
+
+    def fps(self, seconds: float) -> tuple[float, int, int, float]:
+        """(frames per second, flips, vblanks, seconds measured)"""
+        ms = max(100, min(10000, int(seconds * 1000)))
+        st, data = self.retrying(CMD_FPS, ms)
+        if st < 0:
+            raise PspError("fps: not supported by the plugin (older than 1.5?)" if st == -1
+                           else f"fps failed on the PSP: {st}")
+        if len(data) < 12:
+            raise PspError("fps: no data (plugin older than 1.5?)")
+        flips, vblanks, us = struct.unpack("<3I", data[:12])
+        sec = us / 1e6 if us else ms / 1000
+        return flips / sec, flips, vblanks, sec
 
     def load(self, path: str, stop: bool) -> int:
         enc = path.encode()
@@ -748,12 +775,267 @@ def press_or_home(p: "Psp", mask: int, ms: int) -> None:
         p.input(mask, ms)
 
 
-def main(argv: list[str]) -> int:
+def make_parser() -> argparse.ArgumentParser:
     ap = argparse.ArgumentParser(prog="psp", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--ip")
     ap.add_argument("--ms", type=int, default=300, help="press length, ms (games miss shorter ones)")
     ap.add_argument("cmd")
     ap.add_argument("args", nargs="*")
+    return ap
+
+
+def script_lines(text: str) -> list[tuple[int, list[str]]]:
+    """(line number, words) of the commands in a script; quotes group words, # starts a comment"""
+    import shlex
+    out = []
+    import re
+    for no, line in enumerate(text.splitlines(), 1):
+        line = re.sub(r"(^|\s)#.*", "", line)   # a comment starts a line or follows a space
+        lex = shlex.shlex(line, posix=True)
+        lex.whitespace_split = True
+        lex.escape = ""          # keep Windows paths (C:\x) as they are
+        lex.commenters = ""
+        try:
+            words = list(lex)
+        except ValueError as e:
+            raise PspError(f"line {no}: {e}")
+        if words:
+            out.append((no, words))
+    return out
+
+
+def run_script(p: "Psp", path: Path, ms: int) -> None:
+    try:
+        text = path.read_text(encoding="utf-8-sig")
+    except OSError as e:
+        raise PspError(f"cannot read script {path}: {e}")
+    lines = script_lines(text)
+    ap = make_parser()
+    ap.set_defaults(ms=ms)
+    t0 = time.monotonic()
+    for no, words in lines:
+        where = f"{path.name}:{no}"
+        print(f"[{time.monotonic() - t0:6.1f}] > {' '.join(words)}", flush=True)
+        if words[0] == "sleep":
+            if len(words) != 2:
+                raise PspError(f"{where}: usage: sleep SECONDS")
+            try:
+                sec = float(words[1])
+            except ValueError:
+                raise PspError(f"{where}: sleep: not a number: {words[1]!r}")
+            time.sleep(max(0.0, sec))
+            continue
+        try:
+            o = ap.parse_args(words)
+        except SystemExit:
+            raise PspError(f"{where}: cannot parse the line")
+        if o.ip:
+            raise PspError(f"{where}: --ip is not allowed inside a script (give it to psp script)")
+        if o.cmd in ("script", "find"):
+            raise PspError(f"{where}: {o.cmd} cannot run inside a script")
+        try:
+            rc = command(p, o.cmd, o.args, o.ms)
+        except PspError as e:
+            raise PspError(f"{where}: {e}")
+        except (OSError, ValueError, struct.error, zlib.error) as e:
+            p.close()
+            raise PspError(f"{where}: {e}")
+        if rc:
+            raise PspError(f"{where}: unknown command {o.cmd!r}")
+    print(f"script done: {len(lines)} commands, {time.monotonic() - t0:.1f} s")
+
+
+def command(p: "Psp", cmd: str, args: list[str], ms: int) -> int:
+    """Run one command; 2 = unknown command. Errors raise PspError."""
+    if cmd == "ping":
+        print(p.ping())
+    elif cmd == "shot":
+        path = Path(args[0]) if args else SHOTS / "latest.png"
+        t = time.monotonic()
+        p.shot(path)
+        print(f"{path} ({time.monotonic() - t:.1f} s)")
+    elif cmd == "press":
+        if not args:
+            raise PspError("press what? e.g. psp press x")
+        for spec in args:
+            press_or_home(p, parse_buttons(spec), ms)
+        print("ok")
+    elif cmd == "hold":
+        if len(args) != 2:
+            raise PspError("usage: psp hold BUTTON MS")
+        press_or_home(p, parse_buttons(args[0]), int(args[1]))
+        print("ok")
+    elif cmd == "stick":
+        if len(args) != 3:
+            raise PspError("usage: psp stick X Y MS   (X, Y from -1 to 1)")
+        x, y = stick_value(args[0]), stick_value(args[1])
+        p.input(0, int(args[2]), x | (y << 8) | (1 << 16))
+        print("ok")
+    elif cmd == "release":
+        p.input(0, 0)
+        print("ok")
+    elif cmd == "get":
+        if not args:
+            raise PspError("usage: psp get PSP_PATH [file]")
+        data = p.get_file(args[0])
+        out = Path(args[1]) if len(args) > 1 else Path(args[0].rsplit("/", 1)[-1])
+        out.write_bytes(data)
+        print(f"{out} ({len(data)} bytes)")
+    elif cmd == "put":
+        if len(args) != 2:
+            raise PspError("usage: psp put file|folder PSP_PATH")
+        src = Path(args[0])
+        if src.is_dir():
+            t = time.monotonic()
+            sent, skipped = p.put_tree(src, args[1])
+            print(f"sent {sent}, skipped {skipped} (same size), sizes checked ({time.monotonic() - t:.0f} s)")
+        else:
+            data = src.read_bytes()
+            p.put_file(data, args[1])
+            print(f"verify: OK {len(data)}")
+    elif cmd == "screen":
+        if len(args) != 1 or args[0] not in ("on", "off"):
+            raise PspError("usage: psp screen on|off")
+        st, _ = p.request(CMD_SCREEN, 1 if args[0] == "on" else 0)
+        if st < 0:
+            raise PspError("screen control not available on this firmware")
+        print("ok")
+    elif cmd == "wait":
+        wait_cmd(p, float(args[0]) if args else 120)
+    elif cmd == "mkdir":
+        if len(args) != 1:
+            raise PspError("usage: psp mkdir PSP_DIR")
+        p.mkdir(args[0])
+        print("ok")
+    elif cmd == "info":
+        for k, v in p.info().items():
+            print(f"{k}={v}")
+    elif cmd == "battery":
+        last = int(args[0]) if args else 15
+        if not any(name == "battery.csv" for _, _, name in p.list_dir(BATTERY_CSV.rsplit("/", 1)[0])):
+            raise PspError("no battery log on the PSP yet (battery_log=0 in remotectrl.ini, "
+                           "or the plugin has not run a minute since the update)")
+        data = p.get_file(BATTERY_CSV)
+        local = Path(__file__).resolve().parent.parent / "battery" / "battery.csv"
+        local.parent.mkdir(exist_ok=True)
+        local.write_bytes(data)
+        print("\n".join(battery_report(data.decode("ascii", "replace"), last)))
+        print(f"full log: {local}")
+    elif cmd == "reboot":
+        mode = args[0] if args else "xmb"
+        if mode not in REBOOT_MODES:
+            raise PspError("usage: psp reboot [xmb|cold|off]")
+        p.reboot(mode)
+        print({"xmb": "ok, back in the XMB; the plugin answers again in ~1 min",
+               "cold": "ok, rebooting; the plugin answers again in ~1 min",
+               "off": "ok, powering off"}[mode])
+    elif cmd == "run":
+        if len(args) != 1:
+            raise PspError("usage: psp run PSP_PATH (EBOOT.PBP, .iso or .cso)")
+        p.run(args[0])
+        print("ok, starting")
+    elif cmd == "plugins":
+        ark_cmd(p, PLUGINS_TXT, args)
+    elif cmd == "settings":
+        ark_cmd(p, SETTINGS_TXT, args)
+    elif cmd == "log":
+        n = int(args[0]) if args else 40
+        text = p.get_file(PLUGIN_LOG).decode("utf-8", "replace")
+        print("\n".join(text.splitlines()[-n:]))
+    elif cmd == "ls":
+        if len(args) != 1:
+            raise PspError("usage: psp ls PSP_DIR")
+        for is_dir, size, name in sorted(p.list_dir(args[0]), key=lambda e: (not e[0], e[2].lower())):
+            print(f"{'D' if is_dir else 'F'} {size:>11} {name}")
+    elif cmd == "rm":
+        if not args:
+            raise PspError("usage: psp rm PSP_PATH [...]")
+        for spec in args:
+            folder, _, pattern = spec.rpartition("/")
+            folder = folder or "ms0:"
+            if "*" in pattern or "?" in pattern:
+                import fnmatch
+                names = [n for d, _s, n in p.list_dir(folder + "/")
+                         if not d and fnmatch.fnmatch(n.lower(), pattern.lower())]
+                if not names:
+                    print(f"{spec}: nothing matches")
+                targets = [f"{folder}/{n}" for n in names]
+            else:
+                targets = [spec]
+            for t in targets:
+                p.delete(t)
+                print(f"deleted {t}")
+    elif cmd == "ps":
+        which = args[0] if args and args[0] in ("m", "t") else ""
+        flt = " ".join(args[1:] if which else args)
+        print("\n".join(ps_text(*p.ps(), which, flt)))
+    elif cmd == "load":
+        if not args or len(args) > 2 or (len(args) == 2 and args[1] != "stop"):
+            raise PspError("usage: psp load PSP_PATH.prx [stop]")
+        if not args[0].lower().endswith(".prx"):
+            raise PspError("load: only .prx files")
+        stop = len(args) == 2
+        uid = p.load(args[0], stop)
+        print("stopped and unloaded" if stop else f"loaded and started, module id {uid:08X}")
+    elif cmd == "view":
+        half = "full" not in args
+        rest = [a for a in args if a != "full"]
+        if len(rest) > 1 or (rest and not rest[0].isdigit()):
+            raise PspError("usage: psp view [full] [N]")
+        view(p, half, int(rest[0]) if rest else 0)
+    elif cmd == "home":
+        st, _ = p.request(CMD_HOME)
+        print("ok" if st >= 0 else f"home not available ({st})")
+    elif cmd == "exit":
+        # the game (and our server in it) usually goes away before replying
+        try:
+            st, _ = p.request(CMD_EXIT)
+        except (OSError, PspError):
+            st = 0
+        print("ok, back in the XMB in ~1.5 min" if st >= 0 else f"exit failed ({st}); in the XMB already?")
+    elif cmd == "fps":
+        if len(args) > 1:
+            raise PspError("usage: psp fps [SECONDS]")
+        try:
+            sec = float(args[0]) if args else 1.0
+        except ValueError:
+            raise PspError(f"fps: not a number: {args[0]!r}")
+        if not 0.1 <= sec <= 10:
+            raise PspError("fps: from 0.1 to 10 seconds")
+        fps, flips, vblanks, real = p.fps(sec)
+        print(f"{fps:.1f} fps ({flips} frame changes in {vblanks} vblanks, {real:.2f} s)"
+              + ("; 0 = still screen, or drawn in place without flipping buffers" if flips == 0 else ""))
+    elif cmd == "script":
+        if len(args) != 1:
+            raise PspError("usage: psp script FILE")
+        run_script(p, Path(args[0]), ms)
+    else:
+        return 2
+    # the PSP leaves (reboot, launch, exit): the next command connects again
+    if cmd in ("reboot", "run", "exit"):
+        p.close()
+        p.left_at = time.monotonic()
+    return 0
+
+
+def wait_cmd(p: "Psp", limit: float) -> None:
+    # reboot/run act ~0.5 s after replying: a wait right after must not catch the old instance
+    if p.left_at is not None:
+        time.sleep(max(0.0, p.left_at + 3 - time.monotonic()))
+    t = time.monotonic()
+    while True:
+        try:
+            socket.create_connection((p.ip, TCP_PORT), timeout=1).close()
+            break
+        except OSError:
+            if time.monotonic() - t > limit:
+                raise PspError(f"no answer in {limit:.0f} s")
+            time.sleep(1)
+    print(f"{time.monotonic() - t:.0f} s: {p.ping()}")
+
+
+def main(argv: list[str]) -> int:
+    ap = make_parser()
     o = ap.parse_args(argv)
 
     if o.cmd == "find":
@@ -768,163 +1050,7 @@ def main(argv: list[str]) -> int:
 
     p = Psp(o.ip)
     try:
-        if o.cmd == "ping":
-            print(p.ping())
-        elif o.cmd == "shot":
-            path = Path(o.args[0]) if o.args else SHOTS / "latest.png"
-            t = time.monotonic()
-            p.shot(path)
-            print(f"{path} ({time.monotonic() - t:.1f} s)")
-        elif o.cmd == "press":
-            if not o.args:
-                raise PspError("press what? e.g. psp press x")
-            for spec in o.args:
-                press_or_home(p, parse_buttons(spec), o.ms)
-            print("ok")
-        elif o.cmd == "hold":
-            if len(o.args) != 2:
-                raise PspError("usage: psp hold BUTTON MS")
-            press_or_home(p, parse_buttons(o.args[0]), int(o.args[1]))
-            print("ok")
-        elif o.cmd == "stick":
-            if len(o.args) != 3:
-                raise PspError("usage: psp stick X Y MS   (X, Y from -1 to 1)")
-            x, y = stick_value(o.args[0]), stick_value(o.args[1])
-            p.input(0, int(o.args[2]), x | (y << 8) | (1 << 16))
-            print("ok")
-        elif o.cmd == "release":
-            p.input(0, 0)
-            print("ok")
-        elif o.cmd == "get":
-            if not o.args:
-                raise PspError("usage: psp get PSP_PATH [file]")
-            data = p.get_file(o.args[0])
-            out = Path(o.args[1]) if len(o.args) > 1 else Path(o.args[0].rsplit("/", 1)[-1])
-            out.write_bytes(data)
-            print(f"{out} ({len(data)} bytes)")
-        elif o.cmd == "put":
-            if len(o.args) != 2:
-                raise PspError("usage: psp put file|folder PSP_PATH")
-            src = Path(o.args[0])
-            if src.is_dir():
-                t = time.monotonic()
-                sent, skipped = p.put_tree(src, o.args[1])
-                print(f"sent {sent}, skipped {skipped} (same size), sizes checked ({time.monotonic() - t:.0f} s)")
-            else:
-                data = src.read_bytes()
-                p.put_file(data, o.args[1])
-                print(f"verify: OK {len(data)}")
-        elif o.cmd == "screen":
-            if len(o.args) != 1 or o.args[0] not in ("on", "off"):
-                raise PspError("usage: psp screen on|off")
-            st, _ = p.request(CMD_SCREEN, 1 if o.args[0] == "on" else 0)
-            if st < 0:
-                raise PspError("screen control not available on this firmware")
-            print("ok")
-        elif o.cmd == "wait":
-            limit = float(o.args[0]) if o.args else 120
-            t = time.monotonic()
-            while True:
-                try:
-                    socket.create_connection((p.ip, TCP_PORT), timeout=1).close()
-                    break
-                except OSError:
-                    if time.monotonic() - t > limit:
-                        raise PspError(f"no answer in {limit:.0f} s")
-                    time.sleep(1)
-            print(f"{time.monotonic() - t:.0f} s: {p.ping()}")
-        elif o.cmd == "mkdir":
-            if len(o.args) != 1:
-                raise PspError("usage: psp mkdir PSP_DIR")
-            p.mkdir(o.args[0])
-            print("ok")
-        elif o.cmd == "info":
-            for k, v in p.info().items():
-                print(f"{k}={v}")
-        elif o.cmd == "battery":
-            last = int(o.args[0]) if o.args else 15
-            if not any(name == "battery.csv" for _, _, name in p.list_dir(BATTERY_CSV.rsplit("/", 1)[0])):
-                raise PspError("no battery log on the PSP yet (battery_log=0 in remotectrl.ini, "
-                               "or the plugin has not run a minute since the update)")
-            data = p.get_file(BATTERY_CSV)
-            local = Path(__file__).resolve().parent.parent / "battery" / "battery.csv"
-            local.parent.mkdir(exist_ok=True)
-            local.write_bytes(data)
-            print("\n".join(battery_report(data.decode("ascii", "replace"), last)))
-            print(f"full log: {local}")
-        elif o.cmd == "reboot":
-            mode = o.args[0] if o.args else "xmb"
-            if mode not in REBOOT_MODES:
-                raise PspError("usage: psp reboot [xmb|cold|off]")
-            p.reboot(mode)
-            print({"xmb": "ok, back in the XMB; the plugin answers again in ~1 min",
-                   "cold": "ok, rebooting; the plugin answers again in ~1 min",
-                   "off": "ok, powering off"}[mode])
-        elif o.cmd == "run":
-            if len(o.args) != 1:
-                raise PspError("usage: psp run PSP_PATH (EBOOT.PBP, .iso or .cso)")
-            p.run(o.args[0])
-            print("ok, starting")
-        elif o.cmd == "plugins":
-            ark_cmd(p, PLUGINS_TXT, o.args)
-        elif o.cmd == "settings":
-            ark_cmd(p, SETTINGS_TXT, o.args)
-        elif o.cmd == "log":
-            n = int(o.args[0]) if o.args else 40
-            text = p.get_file(PLUGIN_LOG).decode("utf-8", "replace")
-            print("\n".join(text.splitlines()[-n:]))
-        elif o.cmd == "ls":
-            if len(o.args) != 1:
-                raise PspError("usage: psp ls PSP_DIR")
-            for is_dir, size, name in sorted(p.list_dir(o.args[0]), key=lambda e: (not e[0], e[2].lower())):
-                print(f"{'D' if is_dir else 'F'} {size:>11} {name}")
-        elif o.cmd == "rm":
-            if not o.args:
-                raise PspError("usage: psp rm PSP_PATH [...]")
-            for spec in o.args:
-                folder, _, pattern = spec.rpartition("/")
-                folder = folder or "ms0:"
-                if "*" in pattern or "?" in pattern:
-                    import fnmatch
-                    names = [n for d, _s, n in p.list_dir(folder + "/")
-                             if not d and fnmatch.fnmatch(n.lower(), pattern.lower())]
-                    if not names:
-                        print(f"{spec}: nothing matches")
-                    targets = [f"{folder}/{n}" for n in names]
-                else:
-                    targets = [spec]
-                for t in targets:
-                    p.delete(t)
-                    print(f"deleted {t}")
-        elif o.cmd == "ps":
-            which = o.args[0] if o.args and o.args[0] in ("m", "t") else ""
-            flt = " ".join(o.args[1:] if which else o.args)
-            print("\n".join(ps_text(*p.ps(), which, flt)))
-        elif o.cmd == "load":
-            if not o.args or len(o.args) > 2 or (len(o.args) == 2 and o.args[1] != "stop"):
-                raise PspError("usage: psp load PSP_PATH.prx [stop]")
-            if not o.args[0].lower().endswith(".prx"):
-                raise PspError("load: only .prx files")
-            stop = len(o.args) == 2
-            uid = p.load(o.args[0], stop)
-            print("stopped and unloaded" if stop else f"loaded and started, module id {uid:08X}")
-        elif o.cmd == "view":
-            half = "full" not in o.args
-            rest = [a for a in o.args if a != "full"]
-            if len(rest) > 1 or (rest and not rest[0].isdigit()):
-                raise PspError("usage: psp view [full] [N]")
-            view(p, half, int(rest[0]) if rest else 0)
-        elif o.cmd == "home":
-            st, _ = p.request(CMD_HOME)
-            print("ok" if st >= 0 else f"home not available ({st})")
-        elif o.cmd == "exit":
-            # the game (and our server in it) usually goes away before replying
-            try:
-                st, _ = p.request(CMD_EXIT)
-            except (OSError, PspError):
-                st = 0
-            print("ok, back in the XMB in ~1.5 min" if st >= 0 else f"exit failed ({st}); in the XMB already?")
-        else:
+        if command(p, o.cmd, o.args, o.ms) == 2:
             ap.print_help()
             return 2
     except PspError as e:

@@ -25,6 +25,7 @@ Up to version 1.6 this project was called RemoteControl. To update from it, see 
 | `adb reboot` | `pspdb reboot xmb / cold / off` |
 | `dumpsys battery` | `pspdb info`, `pspdb battery` (the plugin logs the battery every minute) |
 | `logcat` | `pspdb log` |
+| `adb bugreport` / tombstones | `pspdb crash` (what the last crash was: cause, EPC, registers, module + offset) |
 | `ps` | `pspdb ps` (modules and threads) |
 | `adb usb` / `adb tcpip` | `pspdb --usb ...` / `pspdb --wifi ...` (default: USB when the cable is in) |
 | — | `pspdb usb storage` / `pspdb usb back` (Memory Stick as a USB drive on the PC, and back) |
@@ -54,6 +55,8 @@ Both links speak the same protocol and run the same command code. One PC client 
 Some programs bring up Wi-Fi themselves: web browsers, FTP servers, online games. If a game or homebrew has loaded the Wi-Fi (access point) library itself by the time the plugin starts, the plugin does not connect at all. It waits until the program has connected to an access point, then opens its own ports on that connection. It never initializes, connects or disconnects the program's network. `pspdb ping` then shows `net=shared`. When the program shuts its network down, the plugin lets go first: it hooks the program's term calls (`sceNetApctlTerm`, `sceNetInetTerm`, `sceNetTerm`), closes its sockets and stays out until the program brings the network up again. Without that, a program unloading its network modules under the plugin froze the PSP. Ad-hoc play is not supported; a game that only loads the ad-hoc library gets the plugin's own Wi-Fi as usual. The flip side: a program that loads the Wi-Fi library but never connects (an online mode you do not open) leaves the plugin without network until the program connects. Tested with a test program that brings Wi-Fi up and down (`tools/netcycle`) and with ARK's FTP server; browsers and online games were not tested.
 
 The other way round works too. If the plugin brought its own Wi-Fi up first and a homebrew or game starts its network later (ARK's FTP server started from the launcher, a game's online mode), the plugin hands the network over. The program's request to load the network modules (`sceUtilityLoadModule`) is answered "loaded": the plugin's modules are already there, and the utility library would refuse to load them again. When the program initializes the network (`sceNetInit`), the plugin first closes its sockets and shuts its own Wi-Fi down, then the program connects itself and the plugin uses that connection (`net=shared`). The two never overlap: a second init does not fail on the PSP, it resets the network stack, and with the plugin's sockets open that switched the PSP off. When the program shuts the network down, the plugin closes its sockets first, as above, then brings its own Wi-Fi up again (and loads the network modules again if the program unloaded them). Tested with ARK's FTP server (started, used and stopped three times in a row, the plugin answering all the while) and with `tools/netcycle` started later than the plugin (folders `NETLATE` and `NETQUICK`, see the comment in its `main.c`); online and ad-hoc modes of games were not tested.
+
+**Crash log.** The plugin sets a default exception handler. When a game, homebrew or plugin crashes (a bad address, a bus error, a `break`), it writes the cause, EPC, RA, BadVAddr, the registers, the thread and the module + offset of EPC and RA to `crash.log` next to the plugin (`pspdb crash` shows the latest, `pspdb crash all` all of them). Without it the kernel's own handler just spins until the watchdog switches the PSP off. The crashed thread then sleeps for good; the rest keeps running, so the links stay up: look at the log, then `pspdb reboot xmb`. A game usually freezes, since its main thread is gone. If another debugger such as PSPLink set its exception handler before the plugin starts, the plugin stays out of its way (`crash_log=2` overrides that); one set later takes over from the plugin. A crash inside an interrupt handler is passed on to the kernel as before. The entry code is adapted from PSPLink's exception handler (BSD-3-Clause).
 
 `pspdb fps` looks at the frame buffer once per vertical blank (about 60 times a second) and counts how often it changes. A program that flips two buffers shows its real frame rate, up to 60. A still screen, or a program that draws into the shown buffer without flipping, shows 0.
 
@@ -127,6 +130,7 @@ Settings in `pspdb.ini`:
 | `games`, `game_delay`, `min_memory_kb`, `partition` | network in games |
 | `homebrew`, `homebrew_delay`, `homebrew_reserve_kb`, `exclude` | network in homebrew |
 | `battery_log` | seconds between lines of `battery.csv`; 0 turns the log off |
+| `crash_log` | 1: write `crash.log` on a crash (not when another debugger such as PSPLink set its handler first); 2: even then; 0: off |
 | `priority`, `net_priority` | thread priorities |
 
 The PC tool always uses TCP 5560 and UDP 5561, so leave `port` at 5560.
@@ -206,7 +210,7 @@ The code was written by AI (Claude) under the author's direction and tested on a
 
 ## License
 
-GPL-3.0. See [LICENSE](LICENSE). `plugin/kernel/usb.c` and `usb.h` are adapted from psp-usb-capture, Copyright (c) 2026 AfinaLoves, under the MIT license; its notice is kept in those files.
+GPL-3.0. See [LICENSE](LICENSE). `plugin/kernel/usb.c` and `usb.h` are adapted from psp-usb-capture, Copyright (c) 2026 AfinaLoves, under the MIT license; its notice is kept in those files. `plugin/kernel/crash_asm.S` is adapted from PSPLink (psplinkusb), Copyright (c) 2005-2007 James F and others, under the BSD-3-Clause license; its notice and license text are kept in that file.
 
 ---
 
@@ -219,6 +223,7 @@ PSP Debug Bridge (pspdb; до версии 1.6 — RemoteControl) — плаги
 - запуск ISO/CSO и EBOOT;
 - перезагрузку и выключение;
 - лог батареи;
+- лог падений: при падении игры, homebrew или плагина причина, EPC, регистры и «модуль + смещение» пишутся в `crash.log` рядом с плагином, `pspdb crash` показывает последнее (`crash_log=` в ini; если PSPLink поставил свой обработчик раньше, плагин ему не мешает);
 - список модулей и потоков, загрузку своих .prx без перезагрузки;
 - частоту кадров (`pspdb fps`) и сценарии из файла (`pspdb script`); пример проверки своего плагина — в разделе «Example: testing a plugin»;
 - переключение карты памяти в USB-накопитель на ПК и обратно (`pspdb usb storage` / `pspdb usb back`, только в XMB).

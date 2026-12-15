@@ -35,6 +35,7 @@
 #include "rc_protocol.h"
 #include "rc_lib.h"
 #include "kpriv.h"
+#include "crash.h"
 
 PSP_MODULE_INFO("Pspdb", PSP_MODULE_KERNEL, 2, 0);
 
@@ -56,7 +57,8 @@ static struct {
     char exclude[160];   /* comma-separated parts of EBOOT paths where we stay off */
     int usb;             /* USB link on */
     int usb_skips_wifi;  /* game / homebrew: no Wi-Fi when the USB link is up by then */
-} cfg = { 20, 300, PSP_MEMORY_PARTITION_USER, 1, 1, 10, 700, 60, "", 1, 1 };
+    int crash_log;       /* 0 off, 1 on unless another debugger's handler is in place, 2 on anyway */
+} cfg = { 20, 300, PSP_MEMORY_PARTITION_USER, 1, 1, 10, 700, 60, "", 1, 1, 1 };
 static SceUID g_reserve = -1;
 
 /* ------------------------------------------------------------------ */
@@ -176,6 +178,7 @@ static void read_config(void)
             else if (!strcmp(line, "battery_log")) cfg.battery_log = parse_int(v);
             else if (!strcmp(line, "usb")) cfg.usb = parse_int(v);
             else if (!strcmp(line, "usb_skips_wifi")) cfg.usb_skips_wifi = parse_int(v);
+            else if (!strcmp(line, "crash_log")) cfg.crash_log = parse_int(v);
             else if (!strcmp(line, "exclude")) {
                 int k = 0;
                 while (v[k] && v[k] != '\r' && k < (int)sizeof(cfg.exclude) - 1) { cfg.exclude[k] = v[k]; k++; }
@@ -1061,28 +1064,45 @@ static int format(char *out, int max, const char *f, ...)
 
 static int put2(char *p, int v) { p[0] = '0' + (v / 10) % 10; p[1] = '0' + v % 10; return 2; }
 
+/* local time "YYYY-MM-DD HH:MM:SS" (zeros if the RTC function is not found); length */
+int k_clock(char *out, int max)
+{
+    static int (*now)(RtcTime *);
+    static int looked;
+    char t20[20];
+    RtcTime t;
+    int n = 0;
+    if (!looked) {
+        now = (void *)sctrlHENFindFunction("sceRTC_Service", "sceRtc", 0xE7C27D1B);
+        looked = 1;
+        if (!now)
+            log_msg("sceRtcGetCurrentClockLocalTime not found, times will be 0");
+    }
+    memset(&t, 0, sizeof(t));
+    if (now) now(&t);
+    n += fmt_uint(t20 + n, t.year % 10000, 10, 4); t20[n++] = '-';
+    n += put2(t20 + n, t.month); t20[n++] = '-';
+    n += put2(t20 + n, t.day);   t20[n++] = ' ';
+    n += put2(t20 + n, t.hour);  t20[n++] = ':';
+    n += put2(t20 + n, t.minute); t20[n++] = ':';
+    n += put2(t20 + n, t.second);
+    if (max <= 0) return 0;
+    if (n > max - 1) n = max - 1;
+    memcpy(out, t20, n);
+    out[n] = 0;
+    return n;
+}
+
 static int battery_thread(SceSize args, void *argp)
 {
     (void)args; (void)argp;
     char path[MAX_PATH_LEN + 24], old[MAX_PATH_LEN + 24], line[128];
-    int (*now)(RtcTime *) = (void *)sctrlHENFindFunction("sceRTC_Service", "sceRtc", 0xE7C27D1B);
     int api = sceKernelInitApitype();
     const char *mode = api >= 0x200 ? "xmb" : is_homebrew() ? "homebrew" : "game";
-    if (!now)
-        log_msg("battery log: sceRtcGetCurrentClockLocalTime not found, times will be 0");
     strcpy(path, g_dir); strcat(path, "battery.csv");
     strcpy(old, g_dir);  strcat(old, "battery.old.csv");
     for (;;) {
-        RtcTime t;
-        int n = 0;
-        memset(&t, 0, sizeof(t));
-        if (now) now(&t);
-        n += fmt_uint(line + n, t.year, 10, 0); line[n++] = '-';
-        n += put2(line + n, t.month); line[n++] = '-';
-        n += put2(line + n, t.day);   line[n++] = ' ';
-        n += put2(line + n, t.hour);  line[n++] = ':';
-        n += put2(line + n, t.minute); line[n++] = ':';
-        n += put2(line + n, t.second);
+        int n = k_clock(line, sizeof(line));
         n += format(line + n, sizeof(line) - n, ",%d,%d,%d,%d,%d,%d,%s\r\n",
                     power_call(0x2085D15D), power_call(0x8EFB3FA2), power_call(0x483CE86B),
                     power_call(0x28E12023), power_call(0x1E490401), power_call(0x87440F5E), mode);
@@ -1758,6 +1778,7 @@ int module_start(SceSize args, void *argp)
      * memory now and give it to the network modules after homebrew_delay.
      */
     read_config();
+    crash_init(cfg.crash_log);
     if (sceKernelInitApitype() < 0x200 && is_homebrew() && cfg.enabled_hbw && cfg.hbw_reserve_kb > 0) {
         const char *file = sceKernelInitFileName();
         int part = (cfg.partition <= 0 || cfg.partition == 5) ? PSP_MEMORY_PARTITION_USER : cfg.partition;

@@ -18,6 +18,7 @@ unsigned int k_free_kb(void);       /* largest free block in the program's parti
 const char *k_net_ip(void);         /* the Wi-Fi module's address, "?" if none */
 const char *k_net_name(void);       /* off | own | shared */
 int k_lock_init(void);
+int k_clock(char *out, int max);     /* local time "YYYY-MM-DD HH:MM:SS" */
 
 /* usb_link.c */
 int usb_link_register(void);        /* module_start: register the driver */

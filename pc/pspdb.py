@@ -15,6 +15,8 @@ Usage (python -X utf8 pspdb.py ...):
   pspdb get PSP_PATH [file]     copy a file from the PSP (e.g. ms0:/SEPLUGINS/pspdb/pspdb.log)
   pspdb put file PSP_PATH       copy a file to the PSP (re-read and compared)
   pspdb log [N]                 last N lines of the plugin log (default 40)
+  pspdb crash [all|clear]       crash log: the latest crash (cause, EPC, registers, module + offset),
+                                all of them, or delete the log
   pspdb put folder PSP_DIR      copy a whole folder (PSP_DIR is created; same-size files skipped)
   pspdb mkdir PSP_DIR           create a folder (and its parents)
   pspdb info                    battery, clocks, firmware/ARK, free space
@@ -99,6 +101,7 @@ PLUGINS_TXT = "ms0:/SEPLUGINS/PLUGINS.TXT"
 SETTINGS_TXT = "ms0:/PSP/SAVEDATA/ARK_01234/SETTINGS.TXT"  # ARK keeps it in its savedata
 PLUGIN_LOG = "ms0:/SEPLUGINS/pspdb/pspdb.log"
 BATTERY_CSV = "ms0:/SEPLUGINS/pspdb/battery.csv"
+CRASH_LOG = "ms0:/SEPLUGINS/pspdb/crash.log"
 
 HERE = Path(__file__).resolve().parent
 STATE_FILE = HERE / "pspdb.json"
@@ -1177,6 +1180,21 @@ def command(p: "Psp", cmd: str, args: list[str], ms: int) -> int:
         n = int(args[0]) if args else 40
         text = p.get_file(PLUGIN_LOG).decode("utf-8", "replace")
         print("\n".join(text.splitlines()[-n:]))
+    elif cmd == "crash":
+        what = args[0] if args else "last"
+        if len(args) > 1 or what not in ("last", "all", "clear"):
+            raise PspError("usage: pspdb crash [all|clear]")
+        folder, _, name = CRASH_LOG.rpartition("/")
+        if not any(n.lower() == name for _d, _s, n in p.list_dir(folder)):
+            print("no crashes logged (crash.log is not there)")
+        elif what == "clear":
+            p.delete(CRASH_LOG)
+            print("ok, crash.log deleted")
+        else:
+            text = p.get_file(CRASH_LOG).decode("utf-8", "replace").strip()
+            if what == "last" and "=== crash" in text:
+                text = "=== crash" + text.rsplit("=== crash", 1)[1]
+            print(text)
     elif cmd == "ls":
         if len(args) != 1:
             raise PspError("usage: pspdb ls PSP_DIR")

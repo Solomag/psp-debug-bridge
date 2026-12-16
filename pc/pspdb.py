@@ -59,6 +59,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
 import socket
 import struct
 import sys
@@ -351,7 +352,12 @@ def host0_candidates() -> list[Path]:
     if isinstance(st, str):
         out.append(Path(st))
     if os.name == "nt":
-        # its command line: usbhostfs_pc [options] [rootdir0 ...]; a relative root is not resolvable
+        # its command line: usbhostfs_pc [options] [rootdir0 ...]; a relative root is not resolvable.
+        # The Windows build is a Cygwin program: its roots are /cygdrive/e/... (E:/... does not work)
+        def win_path(a: str) -> str:
+            m = re.match(r"^/cygdrive/([a-zA-Z])(/.*)?$", a)
+            return f"{m.group(1)}:{m.group(2) or '/'}" if m else a
+
         try:
             import subprocess
             r = subprocess.run(["powershell", "-NoProfile", "-Command",
@@ -361,7 +367,8 @@ def host0_candidates() -> list[Path]:
             for line in r.stdout.splitlines():
                 exe, _, cmdline = line.partition("|")
                 args = cmdline.split()[1:]
-                roots = [a.strip('"') for a in args if not a.startswith("-") and Path(a.strip('"')).is_absolute()]
+                roots = [win_path(a.strip('"')) for a in args if not a.startswith("-")]
+                roots = [a for a in roots if Path(a).is_absolute()]
                 out += [Path(x) for x in roots[:1]]
                 if exe:
                     out.append(Path(exe).parent)

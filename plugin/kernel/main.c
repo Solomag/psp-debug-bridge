@@ -776,6 +776,7 @@ int rcInfo(int *out, int n)
     v[RC_INFO_HEN]          = sctrlHENGetVersion();
     v[RC_INFO_HEN_MINOR]    = sctrlHENGetMinorVersion();
     v[RC_INFO_APITYPE]      = sceKernelInitApitype();
+    v[RC_INFO_KFREE_KB]     = (int)(sceKernelPartitionMaxFreeMemSize(PSP_MEMORY_PARTITION_KERNEL) / 1024);
     if (n > RC_INFO_COUNT) n = RC_INFO_COUNT;
     if (n <= 0 || !caller_buf_ok(k1, out, n * 4))
         n = -1;

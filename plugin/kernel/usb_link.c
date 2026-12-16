@@ -40,12 +40,20 @@ static int xmb_storage(void)
     return !g_storage && sceUsbGetDrvState(PSP_USBSTOR_DRIVERNAME) >= 0;
 }
 
-#define RX_SIZE 8192
-#define TX_SIZE 8192
+/*
+ * Two send buffers: one goes out over USB while the next is filled (a file
+ * read from the Memory Stick, say). A full one holds TX_FILL bytes, never a
+ * multiple of the packet size, so each transfer ends the PC's read itself.
+ */
+#define RX_SIZE 16384
+#define TX_SIZE 16384
+#define TX_FILL (TX_SIZE - 1)
 static unsigned char s_rx[RX_SIZE] __attribute__((aligned(64)));
-static unsigned char s_tx[TX_SIZE] __attribute__((aligned(64)));
+static unsigned char s_tx[2][TX_SIZE] __attribute__((aligned(64)));
 static unsigned char s_last[64] __attribute__((aligned(64)));
 static int s_rx_len, s_rx_pos, s_tx_len;
+static int s_tx_cur;                /* the buffer being filled */
+static int s_tx_busy[2];            /* queued in USB send slot 0 / 1 */
 
 #define SEND_TIMEOUT_US (10 * 1000 * 1000)
 
@@ -79,26 +87,60 @@ static int send_raw(const unsigned char *p, int n)
     return usb_send(p, n, SEND_TIMEOUT_US) < 0 ? -1 : 0;
 }
 
+static int tx_wait(int slot)
+{
+    if (!s_tx_busy[slot]) return 0;
+    s_tx_busy[slot] = 0;
+    return usb_send_wait(slot, SEND_TIMEOUT_US) < 0 ? -1 : 0;
+}
+
+static int tx_drain(void)
+{
+    int a = tx_wait(0), b = tx_wait(1);
+    return a < 0 || b < 0 ? -1 : 0;
+}
+
+/* queue what is buffered and switch to the other buffer once it is free */
+static int tx_kick(void)
+{
+    int slot = s_tx_cur, n = s_tx_len;
+    s_tx_len = 0;
+    if (usb_reset_pending()) {          /* the PC started over: stop a long answer at once */
+        tx_drain();
+        return -1;
+    }
+    if (!n) return 0;
+    if (n % RC_USB_PACKET == 0) {       /* a short last buffer can be: sent as two, in order */
+        if (tx_drain() < 0) return -1;
+        return send_raw(s_tx[slot], n);
+    }
+    if (usb_send_start(slot, s_tx[slot], n) < 0) {
+        tx_drain();
+        return -1;
+    }
+    s_tx_busy[slot] = 1;
+    s_tx_cur = slot ^ 1;
+    return tx_wait(s_tx_cur);
+}
+
+/* everything buffered is out */
 static int tx_flush(void)
 {
-    int r = 0;
-    if (usb_reset_pending()) r = -1;    /* the PC started over: stop a long answer at once */
-    else if (s_tx_len) r = send_raw(s_tx, s_tx_len);
-    s_tx_len = 0;
-    return r;
+    int r = tx_kick();
+    return tx_drain() < 0 ? -1 : r;
 }
 
 static int tx_send(const void *p, int n)
 {
     const unsigned char *b = p;
     while (n > 0) {
-        int k = TX_SIZE - s_tx_len;
+        int k = TX_FILL - s_tx_len;
         if (k > n) k = n;
-        memcpy(s_tx + s_tx_len, b, k);
+        memcpy(s_tx[s_tx_cur] + s_tx_len, b, k);
         s_tx_len += k;
         b += k;
         n -= k;
-        if (s_tx_len == TX_SIZE && tx_flush() < 0) return -1;
+        if (s_tx_len == TX_FILL && tx_kick() < 0) return -1;
     }
     return 0;
 }
@@ -166,12 +208,14 @@ static int cmd_status_text(char *t, int max)
 
 static int cmd_usb(int mode) { return rcUsbMode(mode); }
 
-#define CMD_IO_CHUNK 4096
+#define CMD_IO_CHUNK 16384
+#define CMD_IO_STATIC                   /* one thread serves USB: the file buffer need not be on its stack */
 #include "cmds.c"
 
 static void serve(void)
 {
     rc_req q;
+    tx_drain();                     /* no send of the last round is left queued */
     s_rx_len = s_rx_pos = s_tx_len = 0;
     int reset = usb_reset_pending();
     if (reset) {

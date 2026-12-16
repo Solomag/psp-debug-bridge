@@ -24,6 +24,12 @@
 #ifndef CMD_IO_CHUNK
 #define CMD_IO_CHUNK 1024      /* file read / write size, on the stack */
 #endif
+#ifdef CMD_IO_STATIC           /* one serving thread: the file buffer is static, not on its stack */
+static char g_io_buf[CMD_IO_CHUNK] __attribute__((aligned(64)));
+#define CMD_IO_BUF(name) char *name = g_io_buf
+#else
+#define CMD_IO_BUF(name) char name[CMD_IO_CHUNK]
+#endif
 
 static int send_resp(int status, unsigned int len)
 {
@@ -74,7 +80,7 @@ static int recv_path(const rc_req *q, char *path, int max)
 /* GET: status = file size, then the bytes chunked */
 static int cmd_getfile(const rc_req *q)
 {
-    char buf[CMD_IO_CHUNK];
+    CMD_IO_BUF(buf);
     char path[CMD_PATH_MAX];
     if (recv_path(q, path, sizeof(path)) < 0) return -1;
     SceUID fd = sceIoOpen(path, PSP_O_RDONLY, 0);
@@ -93,7 +99,7 @@ static int cmd_getfile(const rc_req *q)
 /* PUT: b = size; the bytes follow the path; status = bytes written */
 static int cmd_putfile(const rc_req *q)
 {
-    char buf[CMD_IO_CHUNK];
+    CMD_IO_BUF(buf);
     char path[CMD_PATH_MAX];
     if (recv_path(q, path, sizeof(path)) < 0) return -1;
     SceUID fd = sceIoOpen(path, PSP_O_WRONLY | PSP_O_CREAT | PSP_O_TRUNC, 0777);
@@ -187,12 +193,12 @@ static int cmd_info(void)
         "version=%s\nlink=%s\nmode=%s\ngame=%s\nip=%s\nnet=%s\n"
         "battery=%d%%\nbattery_minutes=%d\nbattery_mv=%d\nbattery_temp=%d\nbattery_present=%d\n"
         "charging=%d\nac=%d\ncpu_mhz=%d\nbus_mhz=%d\nfirmware=%X\nhen_api=%X\nhen_api_minor=%X\napitype=%X\n"
-        "ms_free_mb=%u\nms_total_mb=%u\nram_free_kb=%u\n",
+        "ms_free_mb=%u\nms_total_mb=%u\nram_free_kb=%u\nkernel_free_kb=%d\n",
         RC_VERSION, cmd_link(), cmd_mode(), cmd_game(), cmd_ip(), cmd_net(),
         v[RC_INFO_BATT_PERCENT], v[RC_INFO_BATT_MINUTES], v[RC_INFO_BATT_MV], v[RC_INFO_BATT_TEMP],
         v[RC_INFO_BATT_EXISTS], v[RC_INFO_CHARGING], v[RC_INFO_AC], v[RC_INFO_CPU_MHZ], v[RC_INFO_BUS_MHZ],
         v[RC_INFO_FW], v[RC_INFO_HEN], v[RC_INFO_HEN_MINOR], v[RC_INFO_APITYPE],
-        ms_free_mb, ms_total_mb, cmd_free_kb());
+        ms_free_mb, ms_total_mb, cmd_free_kb(), v[RC_INFO_KFREE_KB]);
     if (n > (int)sizeof(t) - 1) n = sizeof(t) - 1;
     int r = send_resp(0, n);
     return r == 0 ? tx_send(t, n) : r;

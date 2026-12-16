@@ -576,6 +576,8 @@ static int usb_thread(SceSize args, void *argp)
             }
             if (!cable || (st & PSP_USB_CONNECTION_ESTABLISHED))
                 conn_at = now;              /* not plugged, or the PC has the XMB's device */
+            if (s_aside == RC_USBST_SYSTEM && (st & PSP_USB_CONNECTION_ESTABLISHED))
+                retry_at = now + 30 * 1000 * 1000;  /* 30 s after the PC lets go (no 32-bit wrap) */
             /* only the XMB's own screen (a homebrew's USB mode is left alone) */
             const char *why = !s_xmb || !xmb_screen() ? NULL
                               : s_aside == RC_USBST_SYSTEM

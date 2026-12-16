@@ -183,24 +183,8 @@ int pl_write(const void *buf, int n)
     sceKernelSignalSema(s_wr_go, 1);
     SceUInt t = WRITE_WAIT_US;
     if (sceKernelWaitSema(s_wr_done, 1, &t) < 0) {
-        /* what a cable replug does: the device off (the stuck transfer ends) and on
-         * again, so the PC side (a new usbhostfs_pc) can connect */
-        int d = pl_release();
-        sceKernelDelayThread(500 * 1000);
-        int a = sceUsbActivate(HOSTFS_PID);
-        log_msg("psplink: the PC did not take our data (%d bytes): PSPLink's device off %X and on %X, writer %s",
-                n, d, a, s_wr_busy ? "still stuck" : "free");
+        log_msg("psplink: the PC does not take our data (%d bytes): PSPLink's link is stuck; replug the cable", n);
         return -1;
     }
     return s_wr_ret == n ? 0 : -1;
-}
-
-int pl_release(void)
-{
-    if (!s_wr_busy) return 0;
-    int d = sceUsbDeactivate(HOSTFS_PID);
-    int i;
-    for (i = 0; i < 20 && s_wr_busy; i++)
-        sceKernelDelayThread(50 * 1000);
-    return d;
 }

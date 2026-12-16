@@ -21,9 +21,11 @@ int k_lock_init(void);
 int k_clock(char *out, int max);     /* local time "YYYY-MM-DD HH:MM:SS" */
 
 /* usb_link.c */
-int usb_link_register(void);        /* module_start: register the driver */
+int usb_link_register(int charge);  /* module_start: register the driver; usb_charge from the ini */
 void usb_link_start(void);          /* start the USB thread */
 int usb_link_attached(void);        /* a PC has configured our device */
 int usb_link_wait(int ms);          /* wait up to ms for a PC; 1 = attached */
+int usb_link_state(void);           /* RC_USBST_*: who has the USB port */
+int usb_link_charge(int *xmb_setting);  /* 1: we asked the PSP to charge from USB */
 
 #endif

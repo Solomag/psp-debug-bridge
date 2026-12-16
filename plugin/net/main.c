@@ -752,9 +752,9 @@ static const char *cmd_link(void) { return "wifi"; }
 static int cmd_status_text(char *buf, int max)
 {
     int st = rcStatus();
-    return snprintf(buf, max, "%s %s link=wifi mode=%s game=%s ip=%s net=%s hooks=%d vsh=%d part=%d free=%uKB",
+    return snprintf(buf, max, "%s %s link=wifi mode=%s game=%s ip=%s net=%s hooks=%d vsh=%d part=%d free=%uKB usb=%s",
                     RC_PRODUCT, RC_VERSION, cmd_mode(), g_game, g_ip, cmd_net(), st & 0xFF, (st & RC_STATUS_VSH) != 0,
-                    g_partition, cmd_free_kb());
+                    g_partition, cmd_free_kb(), rc_usb_state_name(st >> RC_STATUS_USB_SHIFT & 15));
 }
 
 static int cmd_usb(int mode) { return rcUsbMode(mode); }

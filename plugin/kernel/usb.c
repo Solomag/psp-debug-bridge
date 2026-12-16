@@ -27,6 +27,7 @@
  *
  * Changes: names, IDs and string; usb_link_down / usb_link_up (stop and
  * restart our driver around USB mass storage, the bus stays started);
+ * usb_set_max_power (500 mA asked from the host while the PSP charges from it);
  * C89-style loops for the kernel build flags.
  */
 #include "usb.h"
@@ -279,6 +280,11 @@ static int wait_done(u32 bit, SceUInt timeout_us, unsigned int gen)
 }
 
 // ---- public API -----------------------------------------------------------------
+
+void usb_set_max_power(int ma)
+{
+    confdesc_hi.bMaxPower = ma / 2;     /* in 2 mA units */
+}
 
 int usb_init(void)
 {

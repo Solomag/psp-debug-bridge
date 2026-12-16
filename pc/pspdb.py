@@ -74,7 +74,7 @@ USB_LINK, USB_STORAGE = 0, 1
 USB_ERRORS = {-1: "bad mode", -2: "storage mode works in the XMB only (quit the game first)",
               -3: "the plugin's USB is off (usb=0 in pspdb.ini, or it failed to start: see pspdb log)",
               -4: "no USB cable in the PSP",
-              -5: "the XMB's own USB Connection is on: leave it on the PSP first"}
+              -5: "the XMB's own USB Connection has the port: leave it on the PSP (O) or unplug the cable"}
 ERR_BUSY, ERR_STORAGE = -20, -21
 USB_VID, USB_PID = 0x054C, 0x01CE
 USB_EP_IN, USB_EP_OUT, USB_PACKET = 0x81, 0x02, 64
@@ -286,7 +286,8 @@ class UsbLink:
         except usb.core.NoBackendError:
             raise UsbUnavailable("no libusb found: pip install libusb-package")
         if dev is None:
-            raise UsbUnavailable("PSP not found on USB (cable in? pspdb plugin loaded? usb=1 in pspdb.ini?)")
+            raise UsbUnavailable("PSP not found on USB (cable in? pspdb plugin loaded? usb=1 in pspdb.ini? "
+                                 "'pspdb --wifi ping' shows who has the PSP's USB port: usb=...)")
         try:
             # Windows (WinUSB) and Linux configure the device themselves; a SET_CONFIGURATION
             # on every run would make the PSP drop and re-arm its endpoints (a reconnect)

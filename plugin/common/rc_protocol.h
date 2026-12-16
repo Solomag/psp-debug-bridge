@@ -56,7 +56,7 @@ enum {
 #define RC_USB_ERR_MODE     (-2)   /* not in the XMB (a game or homebrew uses the Memory Stick) */
 #define RC_USB_ERR_OFF      (-3)   /* usb=0 in the ini */
 #define RC_USB_ERR_CABLE    (-4)   /* no cable */
-#define RC_USB_ERR_XMB      (-5)   /* the XMB's own USB Connection is on */
+#define RC_USB_ERR_XMB      (-5)   /* the XMB's own USB Connection has the port */
 
 /* a command refused: another link (USB or Wi-Fi) runs one; storage mode is on */
 #define RC_ERR_BUSY         (-20)
@@ -112,7 +112,10 @@ enum {
 enum {
     RC_INFO_BATT_PERCENT, RC_INFO_BATT_MINUTES, RC_INFO_BATT_MV, RC_INFO_BATT_TEMP, RC_INFO_BATT_EXISTS,
     RC_INFO_CHARGING, RC_INFO_AC, RC_INFO_CPU_MHZ, RC_INFO_BUS_MHZ, RC_INFO_FW, RC_INFO_HEN,
-    RC_INFO_HEN_MINOR, RC_INFO_APITYPE, RC_INFO_KFREE_KB, RC_INFO_COUNT
+    RC_INFO_HEN_MINOR, RC_INFO_APITYPE, RC_INFO_KFREE_KB,
+    RC_INFO_USB_CHARGE,     /* 1: pspdb asked the PSP to charge from USB (our link holds the port) */
+    RC_INFO_XMB_USB_CHARGE, /* the XMB setting "USB Charge": 1 on, 0 off, < 0 unreadable */
+    RC_INFO_COUNT
 };
 
 typedef struct {
@@ -144,5 +147,23 @@ typedef struct {
 #define RC_STATUS_VSH       0x100   /* XMB button hook on */
 #define RC_STATUS_STORAGE   0x200   /* the Memory Stick is a USB drive: no file access */
 #define RC_STATUS_USB       0x400   /* a PC holds our USB device (configured) */
+#define RC_STATUS_USB_SHIFT 12      /* bits 12..15: RC_USBST_* */
+
+/* who has the USB port (rcStatus() >> RC_STATUS_USB_SHIFT & 15) */
+enum {
+    RC_USBST_OFF,       /* usb=0, or our driver failed to start */
+    RC_USBST_NO_CABLE,
+    RC_USBST_CABLE,     /* cable in, no PC program has opened our device (driver? hub?) */
+    RC_USBST_PC,        /* a PC holds our device */
+    RC_USBST_STORAGE,   /* pspdb usb storage: the Memory Stick is a USB drive */
+    RC_USBST_XMB_CONN,  /* the XMB's own USB Connection */
+    RC_USBST_SYSTEM,    /* pspdb could not take the port back from the XMB's USB Connection */
+};
+
+static inline const char *rc_usb_state_name(int st)
+{
+    static const char *const n[] = { "off", "no_cable", "cable", "pc", "storage", "xmb_usb_connection", "system" };
+    return st >= 0 && st < (int)(sizeof(n) / sizeof(n[0])) ? n[st] : "?";
+}
 
 #endif

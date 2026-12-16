@@ -15,6 +15,9 @@
 
 #define USB_SEND_SLOTS 4
 
+// Current asked from the host in our configuration (default 0). Before usb_init().
+void usb_set_max_power(int ma);
+
 // Registers the driver with the USB bus. Call from module_start.
 int usb_init(void);
 

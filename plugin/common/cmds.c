@@ -193,12 +193,13 @@ static int cmd_info(void)
         "version=%s\nlink=%s\nmode=%s\ngame=%s\nip=%s\nnet=%s\n"
         "battery=%d%%\nbattery_minutes=%d\nbattery_mv=%d\nbattery_temp=%d\nbattery_present=%d\n"
         "charging=%d\nac=%d\ncpu_mhz=%d\nbus_mhz=%d\nfirmware=%X\nhen_api=%X\nhen_api_minor=%X\napitype=%X\n"
-        "ms_free_mb=%u\nms_total_mb=%u\nram_free_kb=%u\nkernel_free_kb=%d\n",
+        "ms_free_mb=%u\nms_total_mb=%u\nram_free_kb=%u\nkernel_free_kb=%d\nusb=%s\nusb_charge=%d\nxmb_usb_charge=%d\n",
         RC_VERSION, cmd_link(), cmd_mode(), cmd_game(), cmd_ip(), cmd_net(),
         v[RC_INFO_BATT_PERCENT], v[RC_INFO_BATT_MINUTES], v[RC_INFO_BATT_MV], v[RC_INFO_BATT_TEMP],
         v[RC_INFO_BATT_EXISTS], v[RC_INFO_CHARGING], v[RC_INFO_AC], v[RC_INFO_CPU_MHZ], v[RC_INFO_BUS_MHZ],
         v[RC_INFO_FW], v[RC_INFO_HEN], v[RC_INFO_HEN_MINOR], v[RC_INFO_APITYPE],
-        ms_free_mb, ms_total_mb, cmd_free_kb(), v[RC_INFO_KFREE_KB]);
+        ms_free_mb, ms_total_mb, cmd_free_kb(), v[RC_INFO_KFREE_KB],
+        rc_usb_state_name(rcStatus() >> RC_STATUS_USB_SHIFT & 15), v[RC_INFO_USB_CHARGE], v[RC_INFO_XMB_USB_CHARGE]);
     if (n > (int)sizeof(t) - 1) n = sizeof(t) - 1;
     int r = send_resp(0, n);
     return r == 0 ? tx_send(t, n) : r;

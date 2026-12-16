@@ -58,7 +58,8 @@ static struct {
     int usb;             /* USB link on */
     int usb_skips_wifi;  /* game / homebrew: no Wi-Fi when the USB link is up by then */
     int crash_log;       /* 0 off, 1 on unless another debugger's handler is in place, 2 on anyway */
-} cfg = { 20, 300, PSP_MEMORY_PARTITION_USER, 1, 1, 10, 700, 60, "", 1, 1, 1 };
+    int usb_charge;      /* charge from USB over our link: 0 never, 1 as the XMB's "USB Charge", 2 always */
+} cfg = { 20, 300, PSP_MEMORY_PARTITION_USER, 1, 1, 10, 700, 60, "", 1, 1, 1, 1 };
 static SceUID g_reserve = -1;
 
 /* ------------------------------------------------------------------ */
@@ -179,6 +180,7 @@ static void read_config(void)
             else if (!strcmp(line, "usb")) cfg.usb = parse_int(v);
             else if (!strcmp(line, "usb_skips_wifi")) cfg.usb_skips_wifi = parse_int(v);
             else if (!strcmp(line, "crash_log")) cfg.crash_log = parse_int(v);
+            else if (!strcmp(line, "usb_charge")) cfg.usb_charge = parse_int(v);
             else if (!strcmp(line, "exclude")) {
                 int k = 0;
                 while (v[k] && v[k] != '\r' && k < (int)sizeof(cfg.exclude) - 1) { cfg.exclude[k] = v[k]; k++; }
@@ -777,6 +779,7 @@ int rcInfo(int *out, int n)
     v[RC_INFO_HEN_MINOR]    = sctrlHENGetMinorVersion();
     v[RC_INFO_APITYPE]      = sceKernelInitApitype();
     v[RC_INFO_KFREE_KB]     = (int)(sceKernelPartitionMaxFreeMemSize(PSP_MEMORY_PARTITION_KERNEL) / 1024);
+    v[RC_INFO_USB_CHARGE]   = usb_link_charge(&v[RC_INFO_XMB_USB_CHARGE]);
     if (n > RC_INFO_COUNT) n = RC_INFO_COUNT;
     if (n <= 0 || !caller_buf_ok(k1, out, n * 4))
         n = -1;
@@ -1259,7 +1262,8 @@ int rcFps(int ms, int *out)
 int rcStatus(void)
 {
     return g_hooks | ((o_vsh_read != NULL || g_hijacked) ? RC_STATUS_VSH : 0)
-         | (g_storage ? RC_STATUS_STORAGE : 0) | (usb_link_attached() ? RC_STATUS_USB : 0);
+         | (g_storage ? RC_STATUS_STORAGE : 0) | (usb_link_attached() ? RC_STATUS_USB : 0)
+         | (cfg.usb ? usb_link_state() << RC_STATUS_USB_SHIFT : 0);
 }
 
 /*
@@ -1792,7 +1796,7 @@ int module_start(SceSize args, void *argp)
 
     k_lock_init();
     if (cfg.usb) {
-        log_msg("usb: register %X", usb_link_register());
+        log_msg("usb: register %X", usb_link_register(cfg.usb_charge));
         usb_link_start();
     }
 

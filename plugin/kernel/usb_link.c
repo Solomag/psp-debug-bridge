@@ -17,6 +17,7 @@
 #include <pspiofilemgr.h>
 #include <pspmodulemgr.h>
 #include <systemctrl.h>
+#include <pspreg.h>
 #include <string.h>
 
 #include "rc_protocol.h"
@@ -32,12 +33,134 @@ static volatile int s_want;         /* RC_USBMODE_* asked for */
 static volatile unsigned int s_switch_at;   /* sceKernelGetSystemTimeLow() */
 static volatile int s_drop;         /* stop serving: a switch is due */
 static int s_xmb;
-static volatile int s_aside;        /* the XMB's own USB Connection has the port */
+static volatile int s_aside;        /* 0, or RC_USBST_XMB_CONN / RC_USBST_SYSTEM: the system has the port */
 
-/* the storage driver is up and it is not our storage mode: the XMB's "USB Connection" */
+/* the system's storage driver is there and it is not our storage mode */
 static int xmb_storage(void)
 {
     return !g_storage && sceUsbGetDrvState(PSP_USBSTOR_DRIVERNAME) >= 0;
+}
+
+/*
+ * The XMB's "USB Connection" screen loads the storage modules and starts the
+ * storage driver; with "Auto Connect" it opens on every cable plug and stays open
+ * after the cable is out. s_kept: the port was taken back from that screen, ours
+ * until it closes (its modules unloaded).
+ */
+static volatile int s_kept;
+
+static int xmb_screen(void)
+{
+    return sceKernelFindModuleByName("sceUSB_Stor_Boot_Driver") != NULL;
+}
+
+static int xmb_conn(void)
+{
+    return !s_kept && xmb_storage();
+}
+
+/* ------------------------------------------------------------------ */
+/* charging from USB                                                   */
+/* ------------------------------------------------------------------ */
+
+/*
+ * The power service charges from USB only while asked to
+ * (scePowerBatteryEnableUsbCharging); the XMB asks only for its own USB device
+ * and only with its setting "USB Charge" on. With our device holding the port,
+ * pspdb asks itself: usb_charge=1 (default) as the XMB setting says, 2 always,
+ * 0 never. The power service drops it when the cable goes; it is asked again
+ * every few seconds while a PC holds our device.
+ */
+static int s_charge_cfg = 1;
+static volatile int s_charge;           /* we asked and the power service took it */
+static volatile int s_xmb_charge = -1;  /* the XMB setting: 1, 0, < 0 unreadable */
+static int (*s_chg_on)(int);
+static int (*s_chg_off)(int);
+
+static void *find_fn(const char *mod, const char *lib, u32 nid, u32 nid_old)
+{
+    void *f = (void *)sctrlHENFindFunction(mod, lib, nid);
+    return f ? f : (void *)sctrlHENFindFunction(mod, lib, nid_old);
+}
+
+/* /CONFIG/SYSTEM/usb_charge, read through the registry's kernel library */
+static int xmb_usb_charge(void)
+{
+    static int (*open_reg)(struct RegParam *, int, REGHANDLE *);
+    static int (*open_cat)(REGHANDLE, const char *, int, REGHANDLE *);
+    static int (*get_val)(REGHANDLE, const char *, void *, SceSize);
+    static int (*close_cat)(REGHANDLE);
+    static int (*close_reg)(REGHANDLE);
+    if (!open_reg) {
+        open_reg = find_fn("sceRegistry_Service", "sceReg_driver", 0xDBA46704, 0x92E41280);
+        open_cat = find_fn("sceRegistry_Service", "sceReg_driver", 0x4F471457, 0x1D8A762E);
+        get_val = find_fn("sceRegistry_Service", "sceReg_driver", 0x38415B9F, 0x30BE0259);
+        close_cat = find_fn("sceRegistry_Service", "sceReg_driver", 0xFC742751, 0x0CAE832B);
+        close_reg = find_fn("sceRegistry_Service", "sceReg_driver", 0x49D77D65, 0xFA8A5739);
+    }
+    if (!open_reg || !open_cat || !get_val || !close_cat || !close_reg) return -2;
+    struct RegParam reg;
+    REGHANDLE h, hd;
+    int v = -1, r;
+    memset(&reg, 0, sizeof(reg));
+    reg.regtype = 1;
+    strcpy(reg.name, SYSTEM_REGISTRY);
+    reg.namelen = strlen(reg.name);
+    reg.unk2 = reg.unk3 = 1;
+    if ((r = open_reg(&reg, 2, &h)) < 0) return r;
+    if ((r = open_cat(h, "/CONFIG/SYSTEM", 2, &hd)) >= 0) {
+        r = get_val(hd, "usb_charge", &v, sizeof(v));
+        close_cat(hd);
+    }
+    close_reg(h);
+    return r < 0 ? r : v != 0;
+}
+
+/* called about every 0.5 s by the USB thread while our device is on the port */
+static void charge_tick(void)
+{
+    static unsigned int next;
+    static int last = 1;
+    unsigned int now = sceKernelGetSystemTimeLow();
+    if (!s_charge_cfg || !usb_attached()) { s_charge = 0; return; }
+    if (next && (int)(now - next) < 0) return;
+    next = (now + 5 * 1000 * 1000) | 1;
+    if (!s_chg_on) {
+        s_chg_on = find_fn("scePower_Service", "scePower_driver", 0x72D1B53A, 0x733F973B);
+        s_chg_off = find_fn("scePower_Service", "scePower_driver", 0x7EAA4247, 0x90285886);
+        if (!s_chg_on || !s_chg_off) { s_charge_cfg = 0; log_msg("usb charge: no power functions"); return; }
+    }
+    int x = xmb_usb_charge();
+    if (x != s_xmb_charge) log_msg("usb charge: XMB setting %X", x);
+    s_xmb_charge = x;
+    int want = s_charge_cfg == 2 || (s_charge_cfg == 1 && x == 1);
+    if (want) {
+        /* the previous state (0 if it was off or cannot be on now), or an error */
+        int r = s_chg_on(1);
+        if (r != last && (r < 0 || last < 0 || !s_charge)) log_msg("usb charge: on %X", r);
+        last = r;
+        s_charge = r >= 0;
+    } else if (s_charge) {
+        log_msg("usb charge: off %X", s_chg_off(0));
+        s_charge = 0;
+        last = 1;
+    }
+}
+
+/* what rcStatus() reports: RC_USBST_* */
+int usb_link_state(void)
+{
+    if (!s_started) return RC_USBST_OFF;
+    if (g_storage) return RC_USBST_STORAGE;
+    if (s_aside) return s_aside;
+    if (usb_attached()) return RC_USBST_PC;
+    return (sceUsbGetState() & PSP_USB_CABLE_CONNECTED) ? RC_USBST_CABLE : RC_USBST_NO_CABLE;
+}
+
+int usb_link_charge(int *xmb_setting)
+{
+    *xmb_setting = xmb_usb_charge();
+    return s_charge && usb_link_state() == RC_USBST_PC;
 }
 
 /*
@@ -151,7 +274,8 @@ static int rx_fill(int ms)
     if (tx_flush() < 0) return -1;
     for (;;) {
         if (usb_reset_pending()) return -1;         /* the PC starts over */
-        if (s_drop || xmb_storage()) return -1;
+        if (s_drop || xmb_conn()) return -1;
+        charge_tick();                              /* a PC may hold the device for hours */
         int r = usb_recv_or_wake(s_rx, RX_SIZE, 100 * 1000);
         if (r > 0) { s_rx_len = r; s_rx_pos = 0; return 1; }
         if (r == 0 || r == USB_WOKEN) continue;     /* zero-length transfer / reset request */
@@ -200,9 +324,9 @@ static const char *cmd_link(void) { return "usb"; }
 static int cmd_status_text(char *t, int max)
 {
     int st = rcStatus();
-    int n = kformat(t, max, "%s %s link=usb mode=%s game=%s ip=%s net=%s hooks=%d vsh=%d free=%uKB",
+    int n = kformat(t, max, "%s %s link=usb mode=%s game=%s ip=%s net=%s hooks=%d vsh=%d free=%uKB usb=%s",
                     RC_PRODUCT, RC_VERSION, k_mode(), k_game(), k_net_ip(), k_net_name(), st & 0xFF,
-                    (st & RC_STATUS_VSH) != 0, k_free_kb());
+                    (st & RC_STATUS_VSH) != 0, k_free_kb(), rc_usb_state_name(st >> RC_STATUS_USB_SHIFT & 15));
     return n > max - 1 ? max - 1 : n;
 }
 
@@ -255,6 +379,8 @@ static const char *const s_stor_path[] = {
 #define STOR_N (sizeof(s_stor_path) / sizeof(s_stor_path[0]))
 static SceUID s_stor_uid[STOR_N];   /* the ones we loaded (unloaded again on the way back) */
 #define STOR_PID 0x1C8              /* the system's own USB storage ID */
+#define XMB_USB_PID 0x1C8           /* the XMB's "USB Connection" device */
+#define XMB_USB_PID_CHARGE 0x2D2    /* the same with "USB Charge" on */
 
 static void stor_unload(void)
 {
@@ -338,7 +464,7 @@ int rcUsbMode(int mode)
     int k1 = pspSdkSetK1(0), ret = 0;
     if (mode != RC_USBMODE_LINK && mode != RC_USBMODE_STORAGE) ret = -1;
     else if (!s_started) ret = RC_USB_ERR_OFF;
-    else if (s_aside) ret = RC_USB_ERR_XMB;
+    else if (s_aside || xmb_conn()) ret = RC_USB_ERR_XMB;
     else if (mode == RC_USBMODE_STORAGE && !s_xmb) ret = RC_USB_ERR_MODE;
     else if (mode == RC_USBMODE_STORAGE && !g_storage && !(sceUsbGetState() & PSP_USB_CABLE_CONNECTED))
         ret = RC_USB_ERR_CABLE;
@@ -361,6 +487,10 @@ static int usb_thread(SceSize args, void *argp)
     int i, r = -1, on_line = 0;
     unsigned int react_at = 0;      /* 0: no activation redone yet */
     int react_last = 1;             /* result of the last one (1: none yet) */
+    unsigned int conn_at = 0;       /* aside: the XMB's device last in use or waiting for a plug */
+    unsigned int retry_at = 0;      /* aside, a take-back failed: next try */
+    int cable_was = 0;              /* aside: the cable was in */
+    unsigned int off_since = 0;     /* cable in and nothing activated since (0: not) */
     if (s_xmb) {
         /* the XMB starts its own USB handling first */
         for (i = 0; i < 600 && !sceKernelFindModuleByName("vsh_module"); i++)
@@ -409,34 +539,78 @@ static int usb_thread(SceSize args, void *argp)
             sceKernelDelayThread(500 * 1000);
             continue;
         }
-        if (xmb_storage()) {
-            /* the storage driver is up and not ours: the XMB's own "USB Connection";
-             * our device would hold the port, so it steps aside until that ends */
+        if (s_kept && !xmb_screen()) s_kept = 0;    /* the XMB's screen closed */
+        if (s_kept) {
+            /* the screen still open, its storage driver stopped by us: the port is ours */
+        } else if (!xmb_storage()) {
+            if (s_aside) {
+                s_aside = 0;
+                log_msg("usb: the XMB's USB Connection is off, debug link %X", usb_link_up());
+            }
+        } else {
+            /*
+             * The XMB's "USB Connection": our device would hold the port, so it
+             * steps aside. Taken back when the cable comes out (the screen stays
+             * open: the next plug is ours) or when the PC has not taken the XMB's
+             * device in 15 s; ours then until the XMB leaves that screen.
+             */
+            int st = sceUsbGetState();
+            int cable = !!(st & PSP_USB_CABLE_CONNECTED);
+            unsigned int now = sceKernelGetSystemTimeLow();
             if (!s_aside) {
                 log_msg("usb: the XMB's USB Connection is on, the debug link steps aside");
                 usb_link_down();
-                s_aside = 1;
+                s_aside = RC_USBST_XMB_CONN;
                 on_line = 0;
+                conn_at = now;
+                cable_was = cable;
             }
-            sceKernelDelayThread(500 * 1000);
-            continue;
+            if (!cable || (st & PSP_USB_CONNECTION_ESTABLISHED))
+                conn_at = now;              /* not plugged, or the PC has the XMB's device */
+            const char *why = cable_was && !cable ? "cable out"
+                              : (int)(now - conn_at) >= 15 * 1000 * 1000 ? "the PC has not taken it" : NULL;
+            cable_was = cable;
+            if (why && (s_aside == RC_USBST_XMB_CONN || (int)(now - retry_at) >= 0)) {
+                int d = sceUsbDeactivate(XMB_USB_PID);
+                if (d != 0) d = sceUsbDeactivate(XMB_USB_PID_CHARGE);
+                int t = sceUsbStop(PSP_USBSTOR_DRIVERNAME, 0, NULL);
+                int u = usb_link_up();
+                if (s_aside == RC_USBST_XMB_CONN || u == 0)
+                    log_msg("usb: taking the port back from the XMB's USB Connection (%s): "
+                            "deactivate %X, stop %X, debug link %X", why, d, t, u);
+                if (u == 0) {
+                    s_kept = 1;
+                    s_aside = 0;
+                } else {
+                    s_aside = RC_USBST_SYSTEM;  /* tried again every 30 s */
+                    retry_at = now + 30 * 1000 * 1000;
+                }
+            }
+            if (s_aside) {
+                charge_tick();
+                sceKernelDelayThread(200 * 1000);
+                continue;
+            }
         }
-        if (s_aside) {
-            s_aside = 0;
-            log_msg("usb: the XMB's USB Connection is off, debug link %X", usb_link_up());
-        }
+        charge_tick();
         {
-            /* a lost activation (cable in, nothing activated) is redone */
+            /* a lost activation (cable in, nothing activated) is redone; with the
+             * system's storage driver there, only after 2 s: the XMB switches its
+             * own device on right after ours is off */
             int st = sceUsbGetState();
             unsigned int now = sceKernelGetSystemTimeLow();
-            if (st & PSP_USB_ACTIVATED)
-                react_at = 0, react_last = 1;   /* a later loss is redone at once and logged */
-            else if ((st & PSP_USB_CABLE_CONNECTED)
-                && (!react_at || (int)(now - react_at) >= 0)) {
-                int a = sceUsbActivate(RC_USB_PID);
-                if (a != react_last) log_msg("usb: activate again %X", a);   /* not every 3 s */
-                react_last = a;
-                react_at = (now + 3 * 1000 * 1000) | 1;
+            if ((st & PSP_USB_ACTIVATED) || !(st & PSP_USB_CABLE_CONNECTED)) {
+                if (st & PSP_USB_ACTIVATED) react_at = 0, react_last = 1;   /* a later loss is logged */
+                off_since = 0;
+            } else {
+                if (!off_since) off_since = now | 1;
+                if ((!xmb_storage() || (int)(now - off_since) >= 2 * 1000 * 1000)
+                    && (!react_at || (int)(now - react_at) >= 0)) {
+                    int a = sceUsbActivate(RC_USB_PID);
+                    if (a != react_last) log_msg("usb: activate again %X", a);   /* not every 3 s */
+                    react_last = a;
+                    react_at = (now + 3 * 1000 * 1000) | 1;
+                }
             }
         }
         if (!usb_attached()) {
@@ -451,10 +625,12 @@ static int usb_thread(SceSize args, void *argp)
     return 0;
 }
 
-int usb_link_register(void)
+int usb_link_register(int charge)
 {
     s_xmb = sceKernelInitApitype() >= 0x200;
     s_want = RC_USBMODE_LINK;
+    s_charge_cfg = charge;
+    usb_set_max_power(charge ? 500 : 0);    /* the host lets us draw what charging needs */
     int r = usb_init();
     s_registered = r >= 0;
     return r;

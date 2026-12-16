@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # The release zip from what ./build.sh made: dist/pspdb-<version>.zip with
-# SEPLUGINS/pspdb/ (both PRX and the ini), README.md and LICENSE.
+# SEPLUGINS/pspdb/ (both PRX and the ini), README.md, README.ru.md and LICENSE.
 #   ./build.sh && tools/package.sh
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
@@ -15,13 +15,13 @@ STAGE="$(mktemp -d)"
 trap 'rm -rf "$STAGE"' EXIT
 mkdir -p "$STAGE/SEPLUGINS/pspdb"
 cp "${FILES[@]/#/dist/}" "$STAGE/SEPLUGINS/pspdb/"
-cp README.md LICENSE "$STAGE/"
+cp README.md README.ru.md LICENSE "$STAGE/"
 ZIP="$ROOT/dist/pspdb-$VER.zip"
 rm -f "$ZIP"
 cd "$STAGE"
 if command -v zip >/dev/null; then
-    zip -q -X -r "$ZIP" SEPLUGINS README.md LICENSE
+    zip -q -X -r "$ZIP" SEPLUGINS README.md README.ru.md LICENSE
 else
-    python3 -m zipfile -c "$ZIP" SEPLUGINS README.md LICENSE
+    python3 -m zipfile -c "$ZIP" SEPLUGINS README.md README.ru.md LICENSE
 fi
 echo "$ZIP"

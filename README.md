@@ -1,5 +1,7 @@
 # PSP Debug Bridge (pspdb)
 
+**English** | [Русский](README.ru.md)
+
 Control a PSP from a PC over USB or Wi-Fi, roughly like `adb` for Android. You get screenshots, button input, live view, file transfer, launching games and homebrew, reboot or power off, battery stats, and a list of loaded modules and threads. Over USB the Memory Stick can also be switched to a USB drive on the PC and back with one command.
 
 It is made for setting up, testing and automating a PSP remotely, for example by a script or an AI agent. It is not meant for playing over the network.
@@ -7,8 +9,6 @@ It is made for setting up, testing and automating a PSP remotely, for example by
 Tested on a PSP 2000/3000 running 6.61 with ARK-5 (5.3.0) and cIPL, in the XMB, in UMD/ISO games and in homebrew.
 
 Up to version 1.6 this project was called RemoteControl. To update from it, see [Updating from RemoteControl 1.x](#updating-from-remotecontrol-1x).
-
-*По-русски — ниже.*
 
 ## What it does
 
@@ -215,45 +215,3 @@ The code was written by AI (Claude) under the author's direction and tested on a
 
 GPL-3.0. See [LICENSE](LICENSE). `plugin/kernel/usb.c` and `usb.h` are adapted from psp-usb-capture, Copyright (c) 2026 AfinaLoves, under the MIT license; its notice is kept in those files. `plugin/kernel/crash_asm.S` is adapted from PSPLink (psplinkusb), Copyright (c) 2005-2007 James F and others, under the BSD-3-Clause license; its notice and license text are kept in that file.
 
----
-
-## По-русски
-
-PSP Debug Bridge (pspdb; до версии 1.6 — RemoteControl) — плагин для PSP (ARK-5) и утилита для ПК: управление PSP по USB или Wi-Fi, примерно как `adb` для Android. Умеет:
-- скриншоты и живую картинку;
-- нажатия кнопок, в том числе в меню HOME;
-- работу с файлами;
-- запуск ISO/CSO и EBOOT;
-- перезагрузку и выключение;
-- лог батареи;
-- лог падений: при падении игры, homebrew или плагина причина, EPC, регистры и «модуль + смещение» пишутся в `crash.log` рядом с плагином, `pspdb crash` показывает последнее (`crash_log=` в ini; если PSPLink поставил свой обработчик раньше, плагин ему не мешает);
-- список модулей и потоков, загрузку своих .prx без перезагрузки;
-- частоту кадров (`pspdb fps`) и сценарии из файла (`pspdb script`); пример проверки своего плагина — в разделе «Example: testing a plugin»;
-- переключение карты памяти в USB-накопитель на ПК и обратно (`pspdb usb storage` / `pspdb usb back`, только в XMB).
-
-По USB плагин сам служит USB-устройством (054C:01CE) и отвечает из ядра, без сетевых модулей. Если в игре или homebrew к моменту запуска сети PSP подключена кабелем к ПК с драйвером pspdb, Wi-Fi не поднимается совсем (`usb_skips_wifi=1`) — игре остаётся ~300 КБ памяти. Утилита на ПК выбирает USB, если PSP на кабеле, иначе Wi-Fi; `--usb` / `--wifi` задают явно.
-
-В режиме накопителя USB-связь выключена, плагин не пишет на карту и отказывает в файловых командах по Wi-Fi. Назад: извлечь диск на ПК, затем `pspdb usb back` (по Wi-Fi) или вынуть кабель. Встроенное «USB-соединение» XMB при включённом USB плагина не используйте.
-
-Сборка: `./build.sh` (PSPDEV v20261203, на Windows — из WSL), затем `tools/package.sh` → `dist/pspdb-<версия>.zip`. GitHub Actions (`.github/workflows/build.yml`) собирает так же в образе `pspdev/pspdev:v20261203` и сохраняет zip как артефакт.
-
-Если программа сама поднимает Wi-Fi (браузер, FTP, онлайн-игра), плагин не подключается сам: он ждёт её подключения и работает поверх него. Когда программа выключает сеть, плагин сперва закрывает свои соединения и ждёт, пока она не включит сеть снова. Ad-hoc не поддерживается. Работает и наоборот: если сеть плагина уже поднята, а программа (FTP лаунчера ARK) поднимает свою позже, плагин отдаёт ей сеть и работает поверх её подключения, а после её выключения подключается снова.
-
-Проверено на PSP 2000/3000, 6.61 ARK-5 (5.3.0) + cIPL.
-
-**Установка:**
-1. Скопируй папку `SEPLUGINS/pspdb/` из релиза на карту.
-2. Добавь в `PLUGINS.TXT` три строки из раздела Install выше.
-3. Для Wi-Fi: в `pspdb.ini` укажи `ssid=` своей сети (сеть должна быть сохранена на PSP), включи переключатель WLAN и выключи автосон.
-4. Для USB: `pip install pyusb libusb-package`; на Windows один раз поставь драйвер WinUSB через [Zadig](https://zadig.akeo.ie) (Options → List All Devices → устройство с USB ID `054C 01CE` (своего имени у него нет) → WinUSB → Install Driver). PSP при этом в XMB на кабеле, «USB-соединение» не открывать (потом им можно пользоваться как обычно: отладочный канал на это время уступает порт). Если Windows подключает и тут же теряет PSP (звук подключения каждые несколько секунд), значит, порт её не держит; встроенный режим «USB-соединение» там рвётся так же. Попробуй другой порт; иногда помогает USB-хаб. На Linux драйвер не нужен, но нужен доступ к устройству: правило udev из раздела USB setup выше.
-
-**Обновление с RemoteControl 1.x:** скопируй `SEPLUGINS/pspdb/`, перенеси настройки из `RemoteControl/remotectrl.ini` в `pspdb/pspdb.ini` (как минимум `ssid=`), в `PLUGINS.TXT` замени три строки `ms0:/SEPLUGINS/RemoteControl/remotectrl.prx` на `ms0:/SEPLUGINS/pspdb/pspdb.prx` (обе версии сразу не включать), перезагрузи PSP и проверь `pspdb ping`; потом старую папку можно удалить. Утилита теперь `pc/pspdb.py`.
-
-На ПК:
-```
-python pc/pspdb.py ping
-python pc/pspdb.py --ip <адрес PSP> ping
-```
-Все команды показывает `pspdb --help`.
-
-Если PSP не загружается, включи её с зажатой R: откроется меню восстановления ARK, там выключи плагин.

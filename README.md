@@ -100,7 +100,7 @@ The PC side talks to the PSP through libusb.
 
 If Windows keeps connecting and dropping the PSP (the connect sound every few seconds, Zadig shows "Unknown USB device" or the device keeps vanishing), the port does not hold the PSP's link. The PSP's own "USB Connection" mode drops the same way there. Try another port; on some PCs a USB hub helps where the PC's own ports do not.
 
-Mass storage mode uses the system's own USB ID, so it needs no extra driver. The XMB's own "USB Connection" works too: the debug link steps aside while it is on and comes back after you leave it. With "USB Auto Connect" on, the XMB opens "USB Connection" on every cable plug and leaves that screen open after the cable is out; pspdb then takes the port back when the cable comes out (or when the PC has not taken the XMB's device within 15 s), so the next plug is the debug link again. `pspdb --wifi ping` shows who has the port: `usb=pc`, `cable` (the PC has not set the device up: no driver, or not enough power from the port), `no_cable`, `storage`, `xmb_usb_connection` (also a homebrew's own USB mode), `system` (pspdb could not take it back; tried again every 30 s), or `off` (`usb=0`, or the driver did not start). `pspdb info` has the same field.
+Mass storage mode uses the system's own USB ID, so it needs no extra driver. The XMB's own "USB Connection" works too: the debug link steps aside while it is on and comes back after you leave it. With "USB Auto Connect" on, the XMB opens "USB Connection" on every cable plug and leaves that screen open after the cable is out; pspdb then takes the port back when the cable comes out (or when the PC has not taken the XMB's device within 15 s), so the next plug is the debug link again. `pspdb --wifi ping` shows who has the port: `usb=pc`, `cable` (the PC has not set the device up: no driver, or not enough power from the port), `no_cable`, `storage`, `xmb_usb_connection` (also a homebrew's own USB mode), `system` (pspdb could not take it back; tried again every 30 s), `psplink` (PSPLink has the port: see With PSPLink), or `off` (`usb=0`, or the driver did not start). `pspdb info` has the same field.
 
 **Charging (experimental, does not work yet).** With `usb_charge=1` (as the XMB setting System Settings → "USB Charge" says) or `2` (always), the device asks the PC for 500 mA and pspdb asks the PSP to charge from USB while the PC has the debug link's device set up (`usb=pc`); the default `0` does neither, as in 2.1. On the test PSP-3000 (6.61 ARK-5) the request is accepted, but the battery does not start charging under the debug link (72–87 %, in the XMB and in a game); ARK's own `usbcharge` does not start it either. Charging that the XMB's own "USB Connection" started goes on after the debug link takes the port back. `pspdb info`: `usb_charge=1` when pspdb has asked for it, `xmb_usb_charge` the XMB setting (1, 0, or negative if unreadable), `charging` the system's own answer.
 
@@ -136,7 +136,7 @@ python pc/pspdb.py usb back
 
 `pc/pspdb.cmd` (Windows) and `pc/pspdb` (Linux/macOS) are short wrappers.
 
-The link: `--usb` uses only USB, `--wifi` only Wi-Fi; without either, USB is used when the PSP is on the cable and Wi-Fi otherwise (`--ip` alone means Wi-Fi). The Wi-Fi address comes from `--ip`, then the `PSP_IP` variable, then the last known address, then UDP discovery. On Windows, the firewall often drops the reply to a broadcast, so give the address once with `--ip`. A DHCP reservation for the PSP in your router keeps that address stable.
+The link: `--usb` uses only USB, `--wifi` only Wi-Fi; `--psplink` only PSPLink's connection (see With PSPLink); without any of them, USB is used when the PSP is on the cable, then PSPLink's usbhostfs_pc if it runs on this PC, and Wi-Fi otherwise (`--ip` alone means Wi-Fi). The Wi-Fi address comes from `--ip`, then the `PSP_IP` variable, then the last known address, then UDP discovery. On Windows, the firewall often drops the reply to a broadcast, so give the address once with `--ip`. A DHCP reservation for the PSP in your router keeps that address stable.
 
 Settings in `pspdb.ini`:
 
@@ -189,7 +189,7 @@ wait 120
 python pc/pspdb.py script test_myplugin.txt
 ```
 
-Each line is one `pspdb` command without the `pspdb`. Text after `#` is a comment. `sleep N` pauses for N seconds. The script stops at the first command that fails and exits with code 1, so a CI job sees the failure. A line can carry its own `--ms`, for example `press x --ms 100`. The link and address come from `pspdb --usb/--wifi/--ip ... script`. Then look at the screenshot and the log, or let the agent look at them, and fix the plugin for the next round.
+Each line is one `pspdb` command without the `pspdb`. Text after `#` is a comment. `sleep N` pauses for N seconds. The script stops at the first command that fails and exits with code 1, so a CI job sees the failure. A line can carry its own `--ms`, for example `press x --ms 100`. The link and address come from `pspdb --usb/--wifi/--psplink/--ip/--host0 ... script`. Then look at the screenshot and the log, or let the agent look at them, and fix the plugin for the next round.
 
 ## Build
 

@@ -48,7 +48,7 @@ Both links speak the same protocol and run the same command code. One PC client 
 
 **USB.** In a game or homebrew, when the PSP is plugged into a PC that has the pspdb driver by the time the network would start (`game_delay`), the plugin skips Wi-Fi altogether (`usb_skips_wifi=1`). The game keeps its memory (the network modules take about 300 KB), and nothing changes in the game's own network. Unplugging later does not bring Wi-Fi up; start the game again for that. In the XMB both links are up.
 
-**Memory Stick as a USB drive.** `pspdb usb storage` (XMB only, cable in) switches the PSP's USB to the system's own mass storage mode: the Memory Stick shows up on the PC as a drive. The debug link over USB is off meanwhile, and the plugin stops writing to the Memory Stick and refuses file commands from Wi-Fi, so the PC and the PSP never write to it at the same time. To return, eject the drive on the PC, then run `pspdb usb back` (it goes over Wi-Fi) or just unplug the cable. Do not use the XMB's own "USB Connection" while the plugin's USB is on; use `pspdb usb storage` instead.
+**Memory Stick as a USB drive.** `pspdb usb storage` (XMB only, cable in) switches the PSP's USB to the system's own mass storage mode: the Memory Stick shows up on the PC as a drive. The debug link over USB is off meanwhile, and the plugin stops writing to the Memory Stick and refuses file commands from Wi-Fi, so the PC and the PSP never write to it at the same time. To return, eject the drive on the PC, then run `pspdb usb back` (it goes over Wi-Fi) or just unplug the cable. The XMB's own "USB Connection" works too (see USB setup), but `pspdb usb storage` keeps the plugin from writing to the card meanwhile.
 
 **Wi-Fi in games.** The network starts after a delay (`game_delay`), and only if enough memory is free (`min_memory_kb`). The TCP buffers are kept small so they fit into a game's small network memory pool. For homebrew, a small memory reserve is held at start and handed to the network later.
 
@@ -100,7 +100,9 @@ The PC side talks to the PSP through libusb.
 
 If Windows keeps connecting and dropping the PSP (the connect sound every few seconds, Zadig shows "Unknown USB device" or the device keeps vanishing), the port does not hold the PSP's link. The PSP's own "USB Connection" mode drops the same way there. Try another port; on some PCs a USB hub helps where the PC's own ports do not.
 
-Mass storage mode uses the system's own USB ID, so it needs no extra driver. The XMB's own "USB Connection" works too: the debug link steps aside while it is on and comes back after.
+Mass storage mode uses the system's own USB ID, so it needs no extra driver. The XMB's own "USB Connection" works too: the debug link steps aside while it is on and comes back after you leave it. With "USB Auto Connect" on, the XMB opens "USB Connection" on every cable plug and leaves that screen open after the cable is out; pspdb then takes the port back when the cable comes out (or when the PC has not taken the XMB's device within 15 s), so the next plug is the debug link again. `pspdb --wifi ping` shows who has the port: `usb=pc`, `cable` (the PC has not set the device up: no driver, or not enough power from the port), `no_cable`, `storage`, `xmb_usb_connection` (also a homebrew's own USB mode), or `system` (pspdb could not take it back).
+
+**Charging.** While the PC has the debug link's device set up (`usb=pc`), pspdb asks the PSP to charge from USB (`usb_charge=1`: when the XMB setting System Settings → "USB Charge" is on; `2`: always; `0`: never, and the device then asks the PC for no power). `pspdb info` shows `usb_charge=1` when pspdb has asked for it and `xmb_usb_charge` for the XMB setting; `charging` is the system's own answer. **Not confirmed yet:** on the test PSP-3000 (6.61 ARK-5) the request is accepted, but the battery does not start charging under the debug link (72–87 %, in the XMB and in a game). Charging that the XMB's own "USB Connection" started goes on after the debug link takes the port back.
 
 ## PC tool
 
@@ -126,6 +128,7 @@ Settings in `pspdb.ini`:
 |---|---|
 | `usb` | 1: the plugin is a USB device (the debug link and `pspdb usb storage`); 0: Wi-Fi only |
 | `usb_skips_wifi` | 1: in a game or homebrew, no Wi-Fi when a PC is on USB |
+| `usb_charge` | charging from USB while the debug link holds the port: 1 as the XMB setting "USB Charge" says, 2 always, 0 never |
 | `ssid`, `wifi` | which saved Wi-Fi connection to use |
 | `games`, `game_delay`, `min_memory_kb`, `partition` | network in games |
 | `homebrew`, `homebrew_delay`, `homebrew_reserve_kb`, `exclude` | network in homebrew |
@@ -191,6 +194,9 @@ On Windows, build from WSL. `tools/testprx` is a small test module for `pspdb lo
 - One PC client per link.
 - Over USB in a game, Wi-Fi stays off for that run (with `usb_skips_wifi=1`); unplugging does not bring it up.
 - `pspdb usb storage` works in the XMB only.
+- Charging from USB under the debug link is not confirmed (see Charging).
+- With `usb_charge` 1 or 2 the device asks the PC for 500 mA; a hub without its own power supply may refuse it (`usb=cable`). Set `usb_charge=0` there.
+- With "USB Auto Connect" on, every cable plug in the XMB opens the XMB's "USB Connection" first; the debug link comes back once the cable is pulled and plugged in again, or once that screen is left.
 - A large file sent over Wi-Fi while a game runs is slow: the game leaves little network memory.
 - ARK does not open its VSH menu with SELECT alone while the PSP keeps Wi-Fi through DHCP; that is ARK's own check. Press **L+R+SELECT**, or set a static IP in the PSP's Wi-Fi profile.
 - Only tested on PSP-2000/3000 with ARK-5. PS Vita (Adrenaline) and PSP Go are untested.

@@ -60,12 +60,14 @@ import argparse
 import json
 import os
 import re
+import shlex
 import socket
 import struct
 import sys
 import time
 import zlib
 from pathlib import Path
+from typing import Iterator
 
 TCP_PORT = 5560
 UDP_PORT = 5561
@@ -345,12 +347,22 @@ class PspLinkLink:
         self.sock.close()
 
 
-def host0_candidates() -> list[Path]:
-    """Folders usbhostfs_pc may serve as host0:, best guess first."""
-    out: list[Path] = []
+def host0_candidates() -> Iterator[Path]:
+    """Folders usbhostfs_pc may serve as host0:, best guess first (the rest only looked
+    up if the caller asks for more)."""
+    seen: set[str] = set()
+
+    def fresh(d: Path) -> bool:
+        k = str(d).lower()
+        if k in seen or not d.is_dir():
+            return False
+        seen.add(k)
+        return True
+
     st = load_state().get("host0")
-    if isinstance(st, str):
-        out.append(Path(st))
+    if isinstance(st, str) and fresh(Path(st)):
+        yield Path(st)
+    out: list[Path] = []
     if os.name == "nt":
         # its command line: usbhostfs_pc [options] [rootdir0 ...]; a relative root is not resolvable.
         # The Windows build is a Cygwin program: its roots are /cygdrive/e/... (E:/... does not work)
@@ -366,7 +378,10 @@ def host0_candidates() -> list[Path]:
                                capture_output=True, text=True, timeout=10)
             for line in r.stdout.splitlines():
                 exe, _, cmdline = line.partition("|")
-                args = cmdline.split()[1:]
+                try:
+                    args = shlex.split(cmdline, posix=False)[1:]
+                except ValueError:              # an unbalanced quote
+                    args = cmdline.split()[1:]
                 roots = [win_path(a.strip('"')) for a in args if not a.startswith("-")]
                 roots = [a for a in roots if Path(a).is_absolute()]
                 out += [Path(x) for x in roots[:1]]
@@ -375,13 +390,9 @@ def host0_candidates() -> list[Path]:
         except (OSError, ValueError):
             pass
     out.append(Path.cwd())
-    seen, uniq = set(), []
     for d in out:
-        k = str(d).lower()
-        if k not in seen and d.is_dir():
-            seen.add(k)
-            uniq.append(d)
-    return uniq
+        if fresh(d):
+            yield d
 
 
 class UsbUnavailable(Exception):
@@ -771,10 +782,16 @@ class Psp:
         name = f"pspdb-put-{os.urandom(4).hex()}.tmp"
         tmp = self.host0 / name
         tmp.write_bytes(data)
+        link = self.link
+        assert isinstance(link, PspLinkLink)
         try:
             src, dst = f"host0:/{name}".encode(), path.encode()
+            # one answer at the end: the PSP copies at ~3 MB/s, allow 1 MB/s
+            link.sock.settimeout(40 + len(data) / (1 << 20))
             st, _ = self.request(CMD_COPY, len(src), len(dst), extra=src + dst)
         finally:
+            if self.link is link:
+                link.sock.settimeout(40)
             try:
                 tmp.unlink()
             except OSError:
@@ -789,6 +806,10 @@ class Psp:
         try:
             link.send(struct.pack("<5I", REQ_MAGIC, CMD_PUTFILE, len(enc), len(data), PUT_WINDOW) + enc)
             st, _ = self._reply()
+            if st == ERR_BUSY:
+                raise PspError("the PSP is busy with a command from the other link (USB or Wi-Fi); try again")
+            if st == ERR_STORAGE:
+                raise StorageMode("the Memory Stick is the PC's now (USB storage mode): `pspdb usb back` first")
             if st != PUT_ACK:
                 return st                       # refused: no data goes
             sent = acked = 0

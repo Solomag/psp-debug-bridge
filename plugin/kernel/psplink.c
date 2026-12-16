@@ -134,8 +134,57 @@ void pl_flush(void)
     if (s_chan >= 0) f_flush(s_chan);
 }
 
+/*
+ * PSPLink's usbWriteBulkData waits for the PC with no timeout, and on Windows a
+ * stopped usbhostfs_pc never reaches the PSP: the write would hang our thread
+ * (and the command lock) until the cable is pulled. So a writer thread does it
+ * and we wait a bounded time; a write that never ends keeps only that thread,
+ * and further writes fail at once until it returns.
+ */
+#define WRITE_WAIT_US   (10 * 1000 * 1000)
+
+static SceUID s_wr_go = -1, s_wr_done = -1;
+static const void *volatile s_wr_buf;
+static volatile int s_wr_len, s_wr_ret;
+static volatile int s_wr_busy;          /* a write is under way (or stuck) */
+
+static int writer_thread(SceSize args, void *argp)
+{
+    (void)args; (void)argp;
+    for (;;) {
+        if (sceKernelWaitSema(s_wr_go, 1, NULL) < 0) break;
+        s_wr_ret = f_bulk(s_chan, s_wr_buf, s_wr_len);
+        s_wr_busy = 0;
+        sceKernelSignalSema(s_wr_done, 1);
+    }
+    return sceKernelExitDeleteThread(0);
+}
+
+static int writer_start(void)
+{
+    if (s_wr_go >= 0) return 0;
+    s_wr_go = sceKernelCreateSema("pspdb_pl_go", 0, 0, 1, NULL);
+    s_wr_done = sceKernelCreateSema("pspdb_pl_done", 0, 0, 1, NULL);
+    SceUID th = sceKernelCreateThread("pspdb_pl_write", writer_thread, 0x30, 0x2000, 0, NULL);
+    if (s_wr_go < 0 || s_wr_done < 0 || th < 0 || sceKernelStartThread(th, 0, NULL) < 0) {
+        log_msg("psplink: writer thread %X %X %X", s_wr_go, s_wr_done, th);
+        return -1;
+    }
+    return 0;
+}
+
 int pl_write(const void *buf, int n)
 {
-    if (s_chan < 0) return -1;
-    return f_bulk(s_chan, buf, n) == n ? 0 : -1;
+    if (s_chan < 0 || s_wr_busy || writer_start() < 0) return -1;
+    while (sceKernelPollSema(s_wr_done, 1) >= 0) {}     /* a late signal of a write given up on */
+    s_wr_buf = buf;
+    s_wr_len = n;
+    s_wr_busy = 1;
+    sceKernelSignalSema(s_wr_go, 1);
+    SceUInt t = WRITE_WAIT_US;
+    if (sceKernelWaitSema(s_wr_done, 1, &t) < 0) {
+        log_msg("psplink: the PC does not take our data (%d bytes): PSPLink's link is stuck; replug the cable", n);
+        return -1;
+    }
+    return s_wr_ret == n ? 0 : -1;
 }

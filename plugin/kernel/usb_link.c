@@ -39,6 +39,7 @@ static volatile int s_drop;         /* stop serving: a switch is due */
 static int s_xmb;
 static volatile int s_aside;        /* 0, or RC_USBST_XMB_CONN / RC_USBST_SYSTEM: the system has the port */
 static volatile int s_pl;           /* PSPLink has the port: the stream goes through its channel */
+static int s_start_left;            /* our device: starts still to try after PSPLink let the port go */
 
 /* the system's storage driver is there and it is not our storage mode */
 static int xmb_storage(void)
@@ -310,6 +311,7 @@ static int rx_fill(int ms)
     for (;;) {
         if (usb_reset_pending()) return -1;         /* the PC starts over */
         if (s_drop || xmb_conn()) return -1;
+        if (pl_present()) return -1;                /* PSPLink came after us: the port is its */
         charge_tick();                              /* a PC may hold the device for hours */
         int r = usb_recv_or_wake(s_rx, RX_SIZE, 100 * 1000);
         if (r > 0) { s_rx_len = r; s_rx_pos = 0; return 1; }
@@ -541,6 +543,7 @@ static int psplink_round(int *on_line)
         int u = s_started ? usb_link_up() : usb_start();
         log_msg("psplink: PSPLink is gone, our USB device %X", u);
         if (u == 0) s_started = 1;
+        else if (!s_started) s_start_left = 15;     /* retried by the thread loop */
         return 1;
     }
     if (pl_bind(RC_PSPLINK_CHANNEL) < 0) {
@@ -591,10 +594,15 @@ static int usb_thread(SceSize args, void *argp)
     for (;;) {
         if (psplink_round(&on_line)) continue;
         if (!s_started) {
-            /* PSPLink had the port from the start, or our device would not start: tried every 2 s */
-            r = usb_start();
-            if (r == 0) { s_started = 1; log_msg("usb: start %X (pid %X)", r, RC_USB_PID); }
-            else sceKernelDelayThread(2 * 1000 * 1000);
+            /* PSPLink let the port go and our device did not start at once: a few more
+             * tries, every 2 s (else, as before, none: something else has the port) */
+            if (s_start_left > 0) {
+                s_start_left--;
+                r = usb_start();
+                if (r == 0) s_started = 1;
+                if (r == 0 || !s_start_left) log_msg("usb: start %X (pid %X)", r, RC_USB_PID);
+            }
+            if (!s_started) sceKernelDelayThread(2 * 1000 * 1000);
             continue;
         }
         int now_mode = g_storage ? RC_USBMODE_STORAGE : RC_USBMODE_LINK;

@@ -36,6 +36,7 @@
 #include "rc_lib.h"
 #include "kpriv.h"
 #include "crash.h"
+#include "psplink.h"
 
 PSP_MODULE_INFO("Pspdb", PSP_MODULE_KERNEL, 2, 0);
 
@@ -652,6 +653,8 @@ int rcHome(void)
 
 int rcExitGame(void)
 {
+    if (pl_present())
+        return RC_ERR_PSPLINK;
     int k1 = pspSdkSetK1(0);
     int ret = -1;
     if (sceKernelInitApitype() < 0x200)
@@ -721,6 +724,8 @@ static int launch_thread(SceSize args, void *argp)
 
 static int start_launch(int kind)
 {
+    if (pl_present())
+        return RC_ERR_PSPLINK;
     SceUID th = sceKernelCreateThread("rc_launch", launch_thread, 0x10, 0x1000, 0, NULL);
     if (th < 0)
         return th;

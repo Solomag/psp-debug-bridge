@@ -16,5 +16,8 @@ int pl_read(void *buf, int max, int ms);
 void pl_flush(void);            /* drop what the PC sent and we have not read */
 /* to the PC, buf 64-byte aligned, n <= 1 MB: 0 or -1 */
 int pl_write(const void *buf, int n);
+/* our write to the PC is stuck in PSPLink: its device off, so the write ends.
+ * 0 if none was, else sceUsbDeactivate's result */
+int pl_release(void);
 
 #endif

@@ -122,7 +122,14 @@ static void charge_tick(void)
     static unsigned int next;
     static int last = 1;
     unsigned int now = sceKernelGetSystemTimeLow();
-    if (!s_charge_cfg || !usb_attached()) { s_charge = 0; return; }
+    if (!s_charge_cfg || !usb_attached()) {
+        /* the host no longer powers our device (gone, suspended); with the port
+         * given to the XMB's USB Connection, the XMB decides about charging */
+        if (s_charge && s_chg_off && !s_aside) log_msg("usb charge: off %X", s_chg_off(0));
+        if (s_charge) last = 1;
+        s_charge = 0;
+        return;
+    }
     if (next && (int)(now - next) < 0) return;
     next = (now + 5 * 1000 * 1000) | 1;
     if (!s_chg_on) {
@@ -567,10 +574,14 @@ static int usb_thread(SceSize args, void *argp)
             }
             if (!cable || (st & PSP_USB_CONNECTION_ESTABLISHED))
                 conn_at = now;              /* not plugged, or the PC has the XMB's device */
-            const char *why = cable_was && !cable ? "cable out"
+            /* only the XMB's own screen (a homebrew's USB mode is left alone) */
+            const char *why = !s_xmb || !xmb_screen() ? NULL
+                              : s_aside == RC_USBST_SYSTEM ? ((int)(now - retry_at) >= 0 ? "again" : NULL)
+                              : cable_was && !cable ? "cable out"
                               : (int)(now - conn_at) >= 15 * 1000 * 1000 ? "the PC has not taken it" : NULL;
             cable_was = cable;
-            if (why && (s_aside == RC_USBST_XMB_CONN || (int)(now - retry_at) >= 0)) {
+            if (why) {
+                conn_at = now;
                 int d = sceUsbDeactivate(XMB_USB_PID);
                 if (d != 0) d = sceUsbDeactivate(XMB_USB_PID_CHARGE);
                 int t = sceUsbStop(PSP_USBSTOR_DRIVERNAME, 0, NULL);

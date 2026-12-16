@@ -153,8 +153,8 @@ typedef struct {
 enum {
     RC_USBST_OFF,       /* usb=0, or our driver failed to start */
     RC_USBST_NO_CABLE,
-    RC_USBST_CABLE,     /* cable in, no PC program has opened our device (driver? hub?) */
-    RC_USBST_PC,        /* a PC holds our device */
+    RC_USBST_CABLE,     /* cable in, the PC has not configured our device (driver? hub? power?) */
+    RC_USBST_PC,        /* the PC has configured our device */
     RC_USBST_STORAGE,   /* pspdb usb storage: the Memory Stick is a USB drive */
     RC_USBST_XMB_CONN,  /* the XMB's own USB Connection */
     RC_USBST_SYSTEM,    /* pspdb could not take the port back from the XMB's USB Connection */

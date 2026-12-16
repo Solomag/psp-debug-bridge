@@ -128,6 +128,7 @@ static void charge_tick(void)
         if (s_charge && s_chg_off && !s_aside) log_msg("usb charge: off %X", s_chg_off(0));
         if (s_charge) last = 1;
         s_charge = 0;
+        next = 0;                           /* asked at once on the next attach */
         return;
     }
     if (next && (int)(now - next) < 0) return;
@@ -539,6 +540,7 @@ static int usb_thread(SceSize args, void *argp)
             continue;
         }
         if (g_storage) {
+            charge_tick();                  /* our device is off the port: charging off */
             if (!(sceUsbGetState() & PSP_USB_CABLE_CONNECTED)) {
                 s_want = RC_USBMODE_LINK;   /* cable out: back to the debug link */
                 s_switch_at = sceKernelGetSystemTimeLow();
@@ -576,7 +578,8 @@ static int usb_thread(SceSize args, void *argp)
                 conn_at = now;              /* not plugged, or the PC has the XMB's device */
             /* only the XMB's own screen (a homebrew's USB mode is left alone) */
             const char *why = !s_xmb || !xmb_screen() ? NULL
-                              : s_aside == RC_USBST_SYSTEM ? ((int)(now - retry_at) >= 0 ? "again" : NULL)
+                              : s_aside == RC_USBST_SYSTEM
+                                ? ((int)(now - retry_at) >= 0 && !(st & PSP_USB_CONNECTION_ESTABLISHED) ? "again" : NULL)
                               : cable_was && !cable ? "cable out"
                               : (int)(now - conn_at) >= 15 * 1000 * 1000 ? "the PC has not taken it" : NULL;
             cable_was = cable;
@@ -611,7 +614,8 @@ static int usb_thread(SceSize args, void *argp)
             int st = sceUsbGetState();
             unsigned int now = sceKernelGetSystemTimeLow();
             if ((st & PSP_USB_ACTIVATED) || !(st & PSP_USB_CABLE_CONNECTED)) {
-                if (st & PSP_USB_ACTIVATED) react_at = 0, react_last = 1;   /* a later loss is logged */
+                react_at = 0;               /* redone at once on the next loss or plug */
+                if (st & PSP_USB_ACTIVATED) react_last = 1;   /* a later loss is logged */
                 off_since = 0;
             } else {
                 if (!off_since) off_since = now | 1;
@@ -621,6 +625,7 @@ static int usb_thread(SceSize args, void *argp)
                     if (a != react_last) log_msg("usb: activate again %X", a);   /* not every 3 s */
                     react_last = a;
                     react_at = (now + 3 * 1000 * 1000) | 1;
+                    off_since = now | 1;    /* counted again from here: no 32-bit wrap */
                 }
             }
         }

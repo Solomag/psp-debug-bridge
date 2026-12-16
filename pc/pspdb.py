@@ -83,9 +83,7 @@ USB_ERRORS = {-1: "bad mode", -2: "storage mode works in the XMB only (quit the 
               -4: "no USB cable in the PSP",
               -5: "the XMB's own USB Connection has the port: leave it on the PSP (O) or unplug the cable",
               -6: "PSPLink has the USB port (pspdb uses its connection)"}
-ERR_BUSY, ERR_STORAGE, ERR_PSPLINK = -20, -21, -22
-PSPLINK_LEAVE = ("PSPLink is loaded: leaving it from pspdb freezes the PSP. "
-                 "Press HOME on the PSP and choose Yes")
+ERR_BUSY, ERR_STORAGE = -20, -21
 USB_VID, USB_PID = 0x054C, 0x01CE
 USB_EP_IN, USB_EP_OUT, USB_PACKET = 0x81, 0x02, 64
 USB_REQ_RESET, USB_RESET_ACK = 1, -30
@@ -632,6 +630,10 @@ class Psp:
         magic, status, length = struct.unpack("<IiI", self._recv(12))
         if magic != RESP_MAGIC:
             raise PspError(f"bad reply magic {magic:#x}")
+        if status == USB_RESET_ACK:
+            # only SYNC is answered so: its "length" is a session number. Seen over PSPLink
+            # when the PSP leaves PSPLink: usbhostfs_pc sends the last ack again and again
+            raise PspError("the link is out of step (a SYNC ack in place of a reply)")
         if length == CHUNKED:
             out = bytearray()
             while True:
@@ -899,8 +901,6 @@ class Psp:
 
     def reboot(self, mode: str) -> None:
         st, _ = self.request(CMD_REBOOT, REBOOT_MODES[mode])
-        if st == ERR_PSPLINK:
-            raise PspError(f"reboot refused: {PSPLINK_LEAVE}")
         if st < 0:
             raise PspError(f"reboot failed: {st & 0xFFFFFFFF:#x}")
 
@@ -915,8 +915,6 @@ class Psp:
                            " (PS1 and PSN EBOOTs are not supported)")
         enc = path.encode()
         st, _ = self.request(CMD_RUN, len(enc), kind, extra=enc)
-        if st == ERR_PSPLINK:
-            raise PspError(f"run refused: {PSPLINK_LEAVE}")
         if st < 0:
             raise PspError(f"cannot start {path}: {st & 0xFFFFFFFF:#x}"
                            + (" (no such file)" if st & 0xFFFFFFFF == 0x80010002 else ""))
@@ -1512,8 +1510,6 @@ def command(p: "Psp", cmd: str, args: list[str], ms: int) -> int:
             st, _ = p.request(CMD_EXIT)
         except (OSError, PspError):
             st = 0
-        if st == ERR_PSPLINK:
-            raise PspError(f"exit refused: {PSPLINK_LEAVE}")
         print("ok, back in the XMB in ~1.5 min" if st >= 0 else f"exit failed ({st}); in the XMB already?")
     elif cmd == "fps":
         if len(args) > 1:

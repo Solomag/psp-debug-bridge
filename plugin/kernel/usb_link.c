@@ -302,9 +302,20 @@ static int rx_fill(int ms)
         for (i = 1;; i++) {
             if (s_drop || !pl_present()) return -1;
             if (i % 10 == 0 && pl_bind(RC_PSPLINK_CHANNEL) < 0) return -1;  /* PSPLink restarted its USB? */
+            unsigned int t0 = sceKernelGetSystemTimeLow();
             int r = pl_read(s_rx, RX_SIZE, 100);
             if (r > 0) { s_rx_len = r; s_rx_pos = 0; return 1; }
             if (pl_channel() < 0) return -1;
+            /*
+             * -1 is both "nothing in 100 ms" and "PSPLink's USB driver stopped" (its
+             * event flag is deleted: the PC left, or the program exits). Back at once:
+             * stopped. Looping on that kept this thread busy and froze PSPLink's exit
+             * and HOME; psplink_round waits for the link with pauses.
+             */
+            if (sceKernelGetSystemTimeLow() - t0 < 50 * 1000) {
+                sceKernelDelayThread(100 * 1000);
+                return -1;
+            }
             if (ms >= 0 && (ms -= 100) <= 0) return 0;
         }
     }

@@ -73,9 +73,6 @@ enum {
 /* a command refused: another link (USB or Wi-Fi) runs one; storage mode is on */
 #define RC_ERR_BUSY         (-20)
 #define RC_ERR_STORAGE      (-21)
-/* exit / reboot / run refused: PSPLink is loaded, and leaving it from pspdb froze the
- * PSP every time (4 of 4, from the USB channel and from Wi-Fi). Leave it with HOME */
-#define RC_ERR_PSPLINK      (-22)
 
 /*
  * USB: vendor-specific interface 0, bulk IN 0x81, bulk OUT 0x02. The PC needs

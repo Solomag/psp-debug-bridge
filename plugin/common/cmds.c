@@ -228,7 +228,7 @@ static int cmd_run(const rc_req *q)
 static int cmd_info(void)
 {
     int v[RC_INFO_COUNT];
-    char t[600];
+    char t[768];
     memset(v, 0, sizeof(v));
     rcInfo(v, RC_INFO_COUNT);
     /* Memory Stick space: devctl 0x02425818 fills cluster counts */

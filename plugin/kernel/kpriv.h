@@ -16,7 +16,7 @@ const char *k_mode(void);           /* xmb | game | homebrew */
 const char *k_game(void);
 unsigned int k_free_kb(void);       /* largest free block in the program's partition */
 const char *k_net_ip(void);         /* the Wi-Fi module's address, "?" if none */
-const char *k_net_name(void);       /* off | own | shared */
+const char *k_net_name(void);       /* off | own | shared | no_memory */
 int k_lock_init(void);
 int k_clock(char *out, int max);     /* local time "YYYY-MM-DD HH:MM:SS" */
 

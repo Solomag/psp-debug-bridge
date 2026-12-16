@@ -17,7 +17,7 @@ jobs:
       - name: Tools
         run: apk add --no-cache zip
 
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Build
         run: ./build.sh
@@ -28,7 +28,7 @@ jobs:
           f="$(tools/package.sh)"
           echo "file=$f" >> "$GITHUB_OUTPUT"
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: pspdb
           path: ${{ steps.zip.outputs.file }}

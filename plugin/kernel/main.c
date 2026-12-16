@@ -1346,7 +1346,12 @@ unsigned int k_free_kb(void)
     int part = (cfg.partition <= 0 || cfg.partition == 5) ? PSP_MEMORY_PARTITION_USER : cfg.partition;
     return sceKernelPartitionMaxFreeMemSize(part) / 1024;
 }
-const char *k_net_name(void) { return s_net_ip[0] == '?' ? "off" : s_net_shared ? "shared" : "own"; }
+static int s_net_nomem;                 /* Wi-Fi not started: the program left too little memory */
+const char *k_net_name(void)
+{
+    if (s_net_ip[0] != '?') return s_net_shared ? "shared" : "own";
+    return s_net_nomem ? "no_memory" : "off";
+}
 
 /* ------------------------------------------------------------------ */
 /* startup                                                             */
@@ -1433,6 +1438,23 @@ static const struct { const char *path, *name; } mods[] = {
     { "flash0:/kd/pspnet_apctl.prx",    "sceNetApctl_Library" },
 };
 static SceUID s_sys_uid[4];             /* the ones we loaded (uid), see sys_net_ours */
+
+/*
+ * Memory (KB) the network needs in the partition, as measured on a PSP-3000:
+ * the system modules not loaded yet (pspnet 51, pspnet_inet 215, pspnet_apctl
+ * 99; ifhandle goes to kernel memory), our module (28) and what the stack
+ * takes when it starts (48 KB pool in games, thread stacks). A game that
+ * leaves less (God of War: Ghost of Sparta, 384 KB) would get a half-loaded
+ * stack that cannot connect and costs it the memory.
+ */
+static int net_need_kb(void)
+{
+    static const int kb[] = { 0, 52, 220, 100 };
+    int need = 30 + 64, i;
+    for (i = 0; i < (int)(sizeof(kb) / sizeof(kb[0])); i++)
+        if (!sceKernelFindModuleByName(mods[i].name)) need += kb[i];
+    return need > cfg.min_memory_kb ? need : cfg.min_memory_kb;
+}
 
 /*
  * System network modules: skip the ones already loaded (games with
@@ -1679,9 +1701,11 @@ static int init_thread(SceSize args, void *argp)
             return sceKernelExitDeleteThread(0);
         }
         unsigned int fr = sceKernelPartitionMaxFreeMemSize(cfg.partition);
-        log_msg("partition %d max free %u KB", cfg.partition, fr / 1024);
-        if (fr < (unsigned int)cfg.min_memory_kb * 1024) {
-            log_msg("not enough memory, network off in this homebrew (buttons hook stays)");
+        int need = net_need_kb();
+        log_msg("partition %d max free %u KB, Wi-Fi needs %d KB", cfg.partition, fr / 1024, need);
+        if (fr < (unsigned int)need * 1024) {
+            s_net_nomem = 1;
+            log_msg("not enough memory, network off in this homebrew (buttons hook and USB link stay)");
             return sceKernelExitDeleteThread(0);
         }
     } else if (xmb) {
@@ -1702,9 +1726,11 @@ static int init_thread(SceSize args, void *argp)
             return sceKernelExitDeleteThread(0);
         }
         unsigned int fr = sceKernelPartitionMaxFreeMemSize(cfg.partition);
-        log_msg("partition %d max free %u KB", cfg.partition, fr / 1024);
-        if (fr < (unsigned int)cfg.min_memory_kb * 1024) {
-            log_msg("not enough memory, network off in this game (buttons hook stays)");
+        int need = net_need_kb();
+        log_msg("partition %d max free %u KB, Wi-Fi needs %d KB", cfg.partition, fr / 1024, need);
+        if (fr < (unsigned int)need * 1024) {
+            s_net_nomem = 1;
+            log_msg("not enough memory, network off in this game (buttons hook and USB link stay)");
             return sceKernelExitDeleteThread(0);
         }
     }

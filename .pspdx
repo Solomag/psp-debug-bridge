@@ -1,0 +1,14 @@
+{
+  "schema": "https://chriopter.github.io/pspdx/schema/pspdx-v1.json",
+  "source": "https://github.com/Solomag/psp-debug-bridge",
+  "name": "PSP Debug Bridge",
+  "type": "plugin",
+  "plugin": "pspdb.prx",
+  "category": "plugin",
+  "tags": ["debug", "usb", "wifi", "remote", "developer"],
+  "languages": ["en"],
+  "summary": "Control and debug the PSP from a PC over USB or Wi-Fi",
+  "author": "Solomag",
+  "license": "GPL-3.0",
+  "description": "A kernel plugin for ARK custom firmware. A PC tool (pc/pspdb.py in the repository) talks to it over USB or Wi-Fi: screenshots, button presses, file transfer, running programs and loading modules, the module and thread list, the plugin's log and a crash log, battery and system info. Made for testing homebrew and plugins without touching the PSP.\nInstall: add vsh, umd and homebrew lines for ms0:/SEPLUGINS/pspdb/pspdb.prx to SEPLUGINS/PLUGINS.TXT (see the README). For Wi-Fi, set ssid= in pspdb.ini."
+}

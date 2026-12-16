@@ -179,7 +179,10 @@ You need [PSPDEV](https://pspdev.github.io); built with release v20261203, whose
 ```
 PSPDEV=/path/to/pspdev ./build.sh          # -> dist/SEPLUGINS/pspdb/
 PSPDEV=/path/to/pspdev ./build.sh clean    # run this after changing a header
+tools/package.sh                           # -> dist/pspdb-<version>.zip
 ```
+
+GitHub Actions (`.github/workflows/build.yml`) builds the same way in the `pspdev/pspdev:v20261203` image and keeps the zip as the run's artifact.
 
 On Windows, build from WSL. `tools/testprx` is a small test module for `pspdb load`.
 

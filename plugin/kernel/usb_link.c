@@ -309,10 +309,10 @@ static int rx_fill(int ms)
             /*
              * -1 is both "nothing in 100 ms" and "PSPLink's USB driver stopped" (its
              * event flag is deleted: the PC left, or the program exits). Back at once:
-             * stopped. Looping on that kept this thread busy and froze PSPLink's exit
-             * and HOME; psplink_round waits for the link with pauses.
+             * stopped. Looping on that kept this thread busy and froze PSPLink's exit;
+             * psplink_round waits for the link with pauses. (0: an empty wake, nothing yet)
              */
-            if (sceKernelGetSystemTimeLow() - t0 < 50 * 1000) {
+            if (r < 0 && sceKernelGetSystemTimeLow() - t0 < 50 * 1000) {
                 sceKernelDelayThread(100 * 1000);
                 return -1;
             }

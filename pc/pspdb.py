@@ -632,7 +632,7 @@ class Psp:
             raise PspError(f"bad reply magic {magic:#x}")
         if status == USB_RESET_ACK:
             # only SYNC is answered so: its "length" is a session number. Seen over PSPLink
-            # when the PSP leaves PSPLink: usbhostfs_pc sends the last ack again and again
+            # when the PSP leaves PSPLink: the last ack came again and again
             raise PspError("the link is out of step (a SYNC ack in place of a reply)")
         if length == CHUNKED:
             out = bytearray()

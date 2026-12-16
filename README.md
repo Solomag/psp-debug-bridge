@@ -104,6 +104,22 @@ Mass storage mode uses the system's own USB ID, so it needs no extra driver. The
 
 **Charging (experimental, does not work yet).** With `usb_charge=1` (as the XMB setting System Settings → "USB Charge" says) or `2` (always), the device asks the PC for 500 mA and pspdb asks the PSP to charge from USB while the PC has the debug link's device set up (`usb=pc`); the default `0` does neither, as in 2.1. On the test PSP-3000 (6.61 ARK-5) the request is accepted, but the battery does not start charging under the debug link (72–87 %, in the XMB and in a game); ARK's own `usbcharge` does not start it either. Charging that the XMB's own "USB Connection" started goes on after the debug link takes the port back. `pspdb info`: `usb_charge=1` when pspdb has asked for it, `xmb_usb_charge` the XMB setting (1, 0, or negative if unreadable), `charging` the system's own answer.
 
+## With PSPLink
+
+[PSPLink](https://github.com/pspdev/psplinkusb) does the debugging (its shell, gdb, loading modules); pspdb keeps doing screenshots, the live view, buttons, files and info over the same USB cable. When PSPLink's USB module is loaded, pspdb does not start its own USB device: it sends its data through one of PSPLink's channels (channel 7). On the PC, usbhostfs_pc offers that channel as TCP port 10007, and the PC tool uses it. Without PSPLink nothing changes.
+
+1. Install PSPLink on the PSP (`PSP/GAME/PSPLINK`, from the psplinkusb release) and keep pspdb's plugin as it is.
+2. On Windows, get `pspsh-windows.zip` from the [psplinkusb releases](https://github.com/pspdev/psplinkusb/releases/download/latest/pspsh-windows.zip); it holds `usbhostfs_pc.exe` and `pspsh.exe`. On Linux and macOS, build them from psplinkusb.
+3. **Windows driver:** PSPLink's device is `054C 01C9` ("PSP Type B"). Give it a libusb driver with [Zadig](https://zadig.akeo.ie) (Options → List All Devices, pick `054C 01C9`, driver **libusb-win32**, Install Driver). This is a different device from pspdb's own `054C 01CE`, so the WinUSB driver for pspdb stays.
+4. Start PSPLink on the PSP, then usbhostfs_pc on the PC. Its argument is the folder the PSP sees as `host0:`. The Windows build is a Cygwin program: run it with no argument from inside that folder, or give the folder as `/cygdrive/e/psp/host0`; `E:/psp/host0` does not work.
+5. `pspdb ping` shows `link=psplink usb=psplink`. Without `--usb`/`--wifi` the PC tool finds PSPLink by itself; `--psplink` forces it.
+
+Speeds on a PSP-3000 (Windows 10, USB 2.0): `get` about 6–7 MB/s; `put` about 3 MB/s when the PC tool knows usbhostfs_pc's folder (the file goes in through `host0:` and the plugin copies it), else about 1 MB/s. The PC tool finds that folder from the running usbhostfs_pc and remembers it; `--host0 FOLDER` or the `PSPDB_HOST0` variable give it by hand.
+
+- **Leave PSPLink with HOME on the PSP.** `pspdb exit`, `reboot` and `run` are refused while PSPLink is loaded: started from pspdb, leaving PSPLink froze the PSP every time we tried (4 of 4, over USB and Wi-Fi).
+- **On Windows, after you stop usbhostfs_pc, unplug the cable and plug it in again** before starting it again. Otherwise the new usbhostfs_pc never gets through to PSPLink: it prints "Connected to device" and "waiting for device..." over and over. Run only one usbhostfs_pc at a time.
+- If usbhostfs_pc stops while the plugin is sending, the plugin gives up after 10 s and logs that the link is stuck; commands over Wi-Fi keep working.
+
 ## PC tool
 
 The PC tool needs Python 3.10 or newer. Wi-Fi needs only the standard library (Tk for `pspdb view`); USB needs pyusb and libusb-package.
@@ -194,6 +210,7 @@ On Windows, build from WSL. `tools/testprx` is a small test module for `pspdb lo
 - One PC client per link.
 - Over USB in a game, Wi-Fi stays off for that run (with `usb_skips_wifi=1`); unplugging does not bring it up.
 - `pspdb usb storage` works in the XMB only.
+- With PSPLink loaded, `exit`, `reboot` and `run` are refused (leave PSPLink with HOME), and on Windows a restarted usbhostfs_pc needs a cable replug (see With PSPLink).
 - Charging from USB under the debug link does not work yet (see Charging).
 - With `usb_charge` 1 or 2 the device asks the PC for 500 mA; a hub without its own power supply may refuse that (untested). If you get `usb=cable` there, set `usb_charge=0`.
 - With "USB Auto Connect" on, every cable plug in the XMB opens the XMB's "USB Connection" first; the debug link comes back once the cable is pulled and plugged in again, or once that screen is left.

@@ -13,7 +13,7 @@
 #ifndef RC_PROTOCOL_H
 #define RC_PROTOCOL_H
 
-#define RC_VERSION      "2.3"
+#define RC_VERSION      "2.3.1"
 #define RC_PRODUCT      "PSP Debug Bridge"
 
 /* rcNetLoad: the program loaded network modules while we were loading them; still loading after 10 s

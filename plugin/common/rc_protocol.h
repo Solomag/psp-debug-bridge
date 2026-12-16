@@ -47,7 +47,18 @@ enum {
     RC_CMD_PAD     = 17, /* like INPUT but replies at once: hold a until b ms from now (live view) */
     RC_CMD_FPS     = 18, /* a = window ms (100..10000); -> 3 x u32: flips, vblanks, elapsed us */
     RC_CMD_USB     = 19, /* a = RC_USBMODE_*: USB mass storage on / back to the debug link (XMB only) */
+    RC_CMD_COPY    = 20, /* a = source path length, b = target path length; both follow; status = bytes copied */
+    RC_CMD_SYNC    = 21, /* a = the PC's session number; -> rc_resp { magic, RC_USB_RESET_ACK, a } */
 };
+
+/*
+ * PUTFILE with c != 0 (the PSPLink channel: what the PC sends must not overflow
+ * the PSP's 4 KB buffer): the PSP first answers rc_resp { magic, RC_PUT_ACK, 0 }
+ * (or the final answer if it refuses: then no data is sent), then one
+ * { magic, RC_PUT_ACK, bytes received so far } after every c bytes and after
+ * the last, then the final answer.
+ */
+#define RC_PUT_ACK          (-31)
 
 #define RC_USBMODE_LINK     0   /* our USB device (the debug link) */
 #define RC_USBMODE_STORAGE  1   /* Memory Stick as a USB drive; replies, then switches after ~0.5 s */
@@ -57,6 +68,7 @@ enum {
 #define RC_USB_ERR_OFF      (-3)   /* usb=0 in the ini */
 #define RC_USB_ERR_CABLE    (-4)   /* no cable */
 #define RC_USB_ERR_XMB      (-5)   /* the XMB's own USB Connection has the port */
+#define RC_USB_ERR_PSPLINK  (-6)   /* PSPLink has the port (pspdb uses its channel) */
 
 /* a command refused: another link (USB or Wi-Fi) runs one; storage mode is on */
 #define RC_ERR_BUSY         (-20)
@@ -79,6 +91,15 @@ enum {
  * (wValue: the PC's session number, so an ack for an older session is skipped) */
 #define RC_USB_REQ_RESET    1
 #define RC_USB_RESET_ACK    (-30)
+
+/*
+ * PSPLink: with its USBHostFS module loaded, pspdb leaves the port to it and
+ * uses one of its asynchronous channels (preferably RC_PSPLINK_CHANNEL); the
+ * PC's usbhostfs_pc serves channel N as TCP port RC_PSPLINK_PORT0 + N. The
+ * stream is the same as over Wi-Fi; a session starts with RC_CMD_SYNC.
+ */
+#define RC_PSPLINK_CHANNEL  7
+#define RC_PSPLINK_PORT0    10000
 
 #define RC_LOAD_START   0   /* load and start a .prx */
 #define RC_LOAD_STOP    1   /* stop and unload a .prx this plugin loaded (same path) */
@@ -158,11 +179,12 @@ enum {
     RC_USBST_STORAGE,   /* pspdb usb storage: the Memory Stick is a USB drive */
     RC_USBST_XMB_CONN,  /* the XMB's own USB Connection */
     RC_USBST_SYSTEM,    /* pspdb could not take the port back from the XMB's USB Connection */
+    RC_USBST_PSPLINK,   /* PSPLink has the port: pspdb uses its channel (PSPLINK_* below) */
 };
 
 static inline const char *rc_usb_state_name(int st)
 {
-    static const char *const n[] = { "off", "no_cable", "cable", "pc", "storage", "xmb_usb_connection", "system" };
+    static const char *const n[] = { "off", "no_cable", "cable", "pc", "storage", "xmb_usb_connection", "system", "psplink" };
     return st >= 0 && st < (int)(sizeof(n) / sizeof(n[0])) ? n[st] : "?";
 }
 

@@ -42,11 +42,15 @@ Usage (python -X utf8 pspdb.py ...):
   pspdb script FILE             run pspdb commands from a file, one per line; # starts a comment;
                                 stops at the first error. Also: sleep S (seconds, may be 0.5)
 
-Options: --usb / --wifi (default: USB if the PSP is plugged in, else Wi-Fi),
+Options: --usb / --wifi / --psplink (default: USB if the PSP is plugged in, else
+         PSPLink's usbhostfs_pc if it runs on this PC, else Wi-Fi),
          --ip A.B.C.D (else PSP_IP env, else last known address, else discovery),
+         --host0 DIR (PSPLink: usbhostfs_pc's root folder, for fast put; else found by itself),
          --ms N (press length, default 300).
 USB needs: pip install pyusb libusb-package, and the WinUSB driver for
 054C:01CE installed once with Zadig (Windows).
+PSPLink: with PSPLink loaded on the PSP, the plugin uses its USB connection (channel 7:
+TCP port 10007 of usbhostfs_pc on this PC; PSPDB_PSPLINK_PORT env to change).
 Buttons: x o s t (or cross circle square triangle, ✕ ○ □ △), l r start select,
          up down left right, home, note, screen, volup voldown.
 """
@@ -69,17 +73,23 @@ RESP_MAGIC = 0x31525250
 CHUNKED = 0xFFFFFFFF
 CMD_PING, CMD_SHOT, CMD_INPUT, CMD_HOME, CMD_EXIT, CMD_GETFILE, CMD_PUTFILE = 1, 2, 3, 4, 5, 6, 7
 CMD_DELETE, CMD_LIST, CMD_MKDIR, CMD_INFO, CMD_REBOOT, CMD_RUN, CMD_SCREEN = 8, 9, 10, 11, 12, 13, 14
-CMD_PS, CMD_LOAD, CMD_PAD, CMD_FPS, CMD_USB = 15, 16, 17, 18, 19
+CMD_PS, CMD_LOAD, CMD_PAD, CMD_FPS, CMD_USB, CMD_COPY, CMD_SYNC = 15, 16, 17, 18, 19, 20, 21
 USB_LINK, USB_STORAGE = 0, 1
 USB_ERRORS = {-1: "bad mode", -2: "storage mode works in the XMB only (quit the game first)",
               -3: "the plugin's USB is off (usb=0 in pspdb.ini, or it failed to start: see pspdb log)",
               -4: "no USB cable in the PSP",
-              -5: "the XMB's own USB Connection has the port: leave it on the PSP (O) or unplug the cable"}
+              -5: "the XMB's own USB Connection has the port: leave it on the PSP (O) or unplug the cable",
+              -6: "PSPLink has the USB port (pspdb uses its connection)"}
 ERR_BUSY, ERR_STORAGE = -20, -21
 USB_VID, USB_PID = 0x054C, 0x01CE
 USB_EP_IN, USB_EP_OUT, USB_PACKET = 0x81, 0x02, 64
 USB_REQ_RESET, USB_RESET_ACK = 1, -30
 USB_WRITE_PIECE = 64 * 1024
+PSPLINK_PORT = 10000 + 7          # usbhostfs_pc: channel N is TCP port 10000 + N
+PUT_ACK = -31
+# PSPLink: the PSP keeps what the PC sends in a 4 KB buffer and drops what does not fit,
+# so a file goes in windows, each acknowledged; this many bytes at most are unacknowledged
+PUT_WINDOW, PUT_INFLIGHT = 1016, 3048
 LOAD_START, LOAD_STOP = 0, 1
 LOAD_ERRORS = {
     -2: "path empty or too long", -3: "an earlier load/stop is still running",
@@ -244,6 +254,129 @@ class TcpLink:
         self.sock.close()
 
 
+def psplink_port() -> int:
+    try:
+        return int(os.environ.get("PSPDB_PSPLINK_PORT", PSPLINK_PORT))
+    except ValueError:
+        return PSPLINK_PORT
+
+
+def psplink_up() -> bool:
+    """usbhostfs_pc (PSPLink's PC side) listens on our channel's port."""
+    try:
+        socket.create_connection(("127.0.0.1", psplink_port()), timeout=0.5).close()
+        return True
+    except OSError:
+        return False
+
+
+class PspLinkLink:
+    """PSPLink loaded on the PSP: the plugin's stream goes through one of PSPLink's
+    channels; usbhostfs_pc on this PC serves it as a TCP port on localhost."""
+    kind = "psplink"
+    idle_limit = None
+
+    def __init__(self, sync_s: float = 30.0):
+        port = psplink_port()
+        try:
+            s = socket.create_connection(("127.0.0.1", port), timeout=2)
+        except OSError as e:
+            raise PspError(f"PSPLink's usbhostfs_pc does not listen on port {port} ({e}): is it running?")
+        s.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+        self.sock = s
+        self.buf = bytearray()
+        try:
+            self._sync(sync_s)
+        except BaseException:
+            self.close()
+            raise
+
+    def _sync(self, limit: float) -> None:
+        """The channel outlives a PC tool, and the PSP may still be finishing what a
+        killed one asked. Send SYNC (again every 2 s: one may be lost while the PSP
+        catches up) and skip everything up to the ack of the last one sent."""
+        base = int.from_bytes(os.urandom(4), "little") & 0x7FFF0000
+        got = bytearray()
+        end = time.monotonic() + limit
+        attempt = 0
+        ack = b""
+        while time.monotonic() < end:
+            attempt += 1
+            session = base | attempt
+            self.sock.sendall(struct.pack("<5I", REQ_MAGIC, CMD_SYNC, session, 0, 0))
+            ack = struct.pack("<IiI", RESP_MAGIC, USB_RESET_ACK, session)
+            t = time.monotonic() + 2
+            while time.monotonic() < min(t, end):
+                self.sock.settimeout(max(0.05, min(t, end) - time.monotonic()))
+                try:
+                    part = self.sock.recv(65536)
+                except socket.timeout:
+                    break
+                if not part:
+                    raise PspError("usbhostfs_pc closed the connection")
+                got += part
+                i = got.find(ack)
+                if i >= 0:
+                    self.buf = got[i + len(ack):]
+                    self.sock.settimeout(40)
+                    return
+                del got[:max(0, len(got) - len(ack))]   # keep a possible partial ack
+        raise PspError(f"the PSP does not answer on PSPLink's channel (TCP port {psplink_port()}) in {limit:.0f} s: "
+                       "is the pspdb plugin loaded, PSPLink connected (usbhostfs_pc says 'Connected to device')?")
+
+    def send(self, data: bytes) -> None:
+        self.sock.sendall(data)
+
+    def recv(self, n: int) -> bytes:
+        while len(self.buf) < n:
+            try:
+                part = self.sock.recv(65536)
+            except socket.timeout:
+                raise PspError("no answer from the PSP over PSPLink in 40 s")
+            if not part:
+                raise PspError("usbhostfs_pc closed the connection")
+            self.buf += part
+        out = bytes(self.buf[:n])
+        del self.buf[:n]
+        return out
+
+    def close(self) -> None:
+        self.sock.close()
+
+
+def host0_candidates() -> list[Path]:
+    """Folders usbhostfs_pc may serve as host0:, best guess first."""
+    out: list[Path] = []
+    st = load_state().get("host0")
+    if isinstance(st, str):
+        out.append(Path(st))
+    if os.name == "nt":
+        # its command line: usbhostfs_pc [options] [rootdir0 ...]; a relative root is not resolvable
+        try:
+            import subprocess
+            r = subprocess.run(["powershell", "-NoProfile", "-Command",
+                                "Get-CimInstance Win32_Process -Filter \"Name like 'usbhostfs_pc%'\" | "
+                                "ForEach-Object { $_.ExecutablePath + '|' + $_.CommandLine }"],
+                               capture_output=True, text=True, timeout=10)
+            for line in r.stdout.splitlines():
+                exe, _, cmdline = line.partition("|")
+                args = cmdline.split()[1:]
+                roots = [a.strip('"') for a in args if not a.startswith("-") and Path(a.strip('"')).is_absolute()]
+                out += [Path(x) for x in roots[:1]]
+                if exe:
+                    out.append(Path(exe).parent)
+        except (OSError, ValueError):
+            pass
+    out.append(Path.cwd())
+    seen, uniq = set(), []
+    for d in out:
+        k = str(d).lower()
+        if k not in seen and d.is_dir():
+            seen.add(k)
+            uniq.append(d)
+    return uniq
+
+
 class UsbUnavailable(Exception):
     """No USB link: the reason, for the error message (or a quiet fall back to Wi-Fi)."""
 
@@ -382,7 +515,9 @@ class Psp:
         self.explicit = ip or os.environ.get("PSP_IP")
         self.ip = self.explicit or load_state().get("ip")
         self.want = "wifi" if ip and link == "auto" else link   # --ip alone means Wi-Fi
-        self.link: TcpLink | UsbLink | None = None
+        self.link: TcpLink | UsbLink | PspLinkLink | None = None
+        self.host0: Path | None = None       # PSPLink: usbhostfs_pc's root, once found
+        self.host0_tried = False
         self.last_io = 0.0
         # when reboot/run/exit was sent (wall clock: `pspdb wait` is often a run of its own)
         left = load_state().get("left_at")
@@ -390,6 +525,9 @@ class Psp:
         self.warned = False
 
     def connect(self) -> None:
+        if self.want == "psplink":
+            self.link = PspLinkLink()
+            return
         if self.want in ("usb", "auto"):
             try:
                 self.link = UsbLink()
@@ -398,6 +536,15 @@ class Psp:
                 if self.want == "usb":
                     raise PspError(str(e))
                 if e.plugged and not self.warned:
+                    print(f"note: {e}; using Wi-Fi", file=sys.stderr)
+                    self.warned = True
+        if self.want == "auto" and psplink_up():
+            # our own device is not on the bus, PSPLink's PC side runs: the plugin may be on its channel
+            try:
+                self.link = PspLinkLink(sync_s=4)
+                return
+            except PspError as e:
+                if not self.warned:
                     print(f"note: {e}; using Wi-Fi", file=sys.stderr)
                     self.warned = True
         self.link = self._connect_tcp()
@@ -568,12 +715,94 @@ class Psp:
         return data
 
     def put_file(self, data: bytes, path: str, verify: bool = True) -> None:
-        enc = path.encode()
-        st, _ = self.request(CMD_PUTFILE, len(enc), len(data), extra=enc + data)
+        if not self.link:
+            self.connect()
+        if isinstance(self.link, PspLinkLink):
+            st = self._put_host0(data, path) if self._find_host0() else self._put_acked(data, path)
+        else:
+            enc = path.encode()
+            st, _ = self.request(CMD_PUTFILE, len(enc), len(data), extra=enc + data)
         if st != len(data):
             raise PspError(f"write failed {path}: {st & 0xFFFFFFFF:#x}")
         if verify and self.get_file(path) != data:
             raise PspError("verify failed: file on the PSP differs")
+
+    def _find_host0(self) -> Path | None:
+        """PSPLink: the PC folder the PSP sees as host0: (a marker file is looked for there)."""
+        if self.host0 or self.host0_tried:
+            return self.host0
+        self.host0_tried = True
+        want = os.environ.get("PSPDB_HOST0")
+        cands = [Path(want)] if want else host0_candidates()
+        name = f"pspdb-probe-{os.urandom(4).hex()}"
+        for d in cands:
+            marker = d / name
+            try:
+                marker.write_bytes(b"")
+            except OSError:
+                continue
+            try:
+                enc = f"host0:/{name}".encode()
+                st, _ = self.request(CMD_GETFILE, len(enc), extra=enc)
+                if st == 0:
+                    self.host0 = d
+                    save_state("host0", str(d))
+                    return d
+            finally:
+                try:
+                    marker.unlink()
+                except OSError:
+                    pass
+        if want:
+            print(f"note: {want} is not usbhostfs_pc's root (PSPDB_HOST0 / --host0); "
+                  "sending through the channel (slower)", file=sys.stderr)
+        return None
+
+    def _put_host0(self, data: bytes, path: str) -> int:
+        """PSPLink: the file goes into usbhostfs_pc's folder; the plugin copies it from host0:."""
+        assert self.host0
+        name = f"pspdb-put-{os.urandom(4).hex()}.tmp"
+        tmp = self.host0 / name
+        tmp.write_bytes(data)
+        try:
+            src, dst = f"host0:/{name}".encode(), path.encode()
+            st, _ = self.request(CMD_COPY, len(src), len(dst), extra=src + dst)
+        finally:
+            try:
+                tmp.unlink()
+            except OSError:
+                pass
+        return st
+
+    def _put_acked(self, data: bytes, path: str) -> int:
+        """PSPLink without host0: the bytes in windows the PSP acknowledges."""
+        link = self.link
+        assert isinstance(link, PspLinkLink)
+        enc = path.encode()
+        try:
+            link.send(struct.pack("<5I", REQ_MAGIC, CMD_PUTFILE, len(enc), len(data), PUT_WINDOW) + enc)
+            st, _ = self._reply()
+            if st != PUT_ACK:
+                return st                       # refused: no data goes
+            sent = acked = 0
+            while acked < len(data):
+                while sent < len(data) and sent - acked < PUT_INFLIGHT:
+                    n = min(PUT_WINDOW - sent % PUT_WINDOW, len(data) - sent)
+                    link.send(data[sent:sent + n])
+                    sent += n
+                magic, st, got = struct.unpack("<IiI", link.recv(12))
+                if magic != RESP_MAGIC:
+                    raise PspError(f"bad reply magic {magic:#x}")
+                if st != PUT_ACK:
+                    return st
+                acked = got
+            st, _ = self._reply()
+            return st
+        except (OSError, PspError):
+            self.close()
+            raise
+        finally:
+            self.last_io = time.monotonic()
 
     def list_dir(self, path: str) -> list[tuple[bool, int, str]]:
         """[(is_dir, size, name)]"""
@@ -1003,7 +1232,10 @@ def make_parser() -> argparse.ArgumentParser:
     g = ap.add_mutually_exclusive_group()
     g.add_argument("--usb", dest="link", action="store_const", const="usb", help="USB only")
     g.add_argument("--wifi", dest="link", action="store_const", const="wifi", help="Wi-Fi only")
+    g.add_argument("--psplink", dest="link", action="store_const", const="psplink",
+                   help="through PSPLink's USB connection (usbhostfs_pc on this PC)")
     ap.set_defaults(link="auto")
+    ap.add_argument("--host0", help="PSPLink: usbhostfs_pc's root folder (fast put)")
     ap.add_argument("--ms", type=int, default=300, help="press length, ms (games miss shorter ones)")
     ap.add_argument("cmd")
     ap.add_argument("args", nargs="*")
@@ -1068,8 +1300,8 @@ def run_script(p: "Psp", path: Path, ms: int) -> None:
             o = ap.parse_args(words)
         except SystemExit:
             raise PspError(f"{where}: cannot parse the line")
-        if o.ip or o.link != "auto":
-            raise PspError(f"{where}: --ip/--usb/--wifi are not allowed inside a script (give them to pspdb script)")
+        if o.ip or o.link != "auto" or o.host0:
+            raise PspError(f"{where}: --ip/--usb/--wifi/--psplink/--host0 are not allowed inside a script (give them to pspdb script)")
         if o.cmd in ("script", "find"):
             raise PspError(f"{where}: {o.cmd} cannot run inside a script")
         try:
@@ -1302,13 +1534,20 @@ def wait_cmd(p: "Psp", limit: float) -> None:
     # while: first see the old instance go away, so the wait does not catch it
     if p.left_at is not None:
         end = p.left_at + 30
-        while time.time() < end and ((p.want != "wifi" and usb_present())
-                                     or (p.want != "usb" and _tcp_up(p))):
+        while time.time() < end and ((p.want in ("usb", "auto") and usb_present())
+                                     or (p.want in ("wifi", "auto") and _tcp_up(p))):
             time.sleep(0.5)
         p.left_at = None
         save_state("left_at", None)
     while True:
-        if p.want != "wifi":
+        if p.want == "psplink" or (p.want == "auto" and psplink_up()):
+            try:
+                p.close()
+                p.link = PspLinkLink(sync_s=3)
+                break
+            except PspError:
+                pass                           # usbhostfs_pc runs, the plugin is not on its channel yet
+        if p.want in ("usb", "auto"):
             try:
                 p.close()
                 p.link = UsbLink()
@@ -1318,7 +1557,7 @@ def wait_cmd(p: "Psp", limit: float) -> None:
                     raise PspError(str(e))
             except PspError:
                 pass                           # on the bus, not serving yet
-        if p.want != "usb":
+        if p.want in ("wifi", "auto"):
             if not p.ip:                       # no address known yet: look on the LAN
                 hits = discover(1.0)
                 if hits:
@@ -1345,6 +1584,8 @@ def main(argv: list[str]) -> int:
         save_ip(hits[0][0])
         return 0
 
+    if o.host0:
+        os.environ["PSPDB_HOST0"] = o.host0
     p = Psp(o.ip, o.link)
     try:
         if command(p, o.cmd, o.args, o.ms) == 2:

@@ -14,7 +14,8 @@
  *   int  cmd_status_text(char *t, int max);    the PING line
  *   const char *cmd_mode(void), *cmd_game(void), *cmd_ip(void), *cmd_net(void), *cmd_link(void);
  *   int  cmd_usb(int mode);                    RC_CMD_USB
- * and the rc* kernel functions (rc_protocol.h).
+ * and the rc* kernel functions (rc_protocol.h). Optional:
+ *   CMD_TX_FLUSH()                             push out what tx_send buffered: 0 or < 0
  */
 
 #define CMD_W 480
@@ -29,6 +30,9 @@ static char g_io_buf[CMD_IO_CHUNK] __attribute__((aligned(64)));
 #define CMD_IO_BUF(name) char *name = g_io_buf
 #else
 #define CMD_IO_BUF(name) char name[CMD_IO_CHUNK]
+#endif
+#ifndef CMD_TX_FLUSH
+#define CMD_TX_FLUSH() 0
 #endif
 
 static int send_resp(int status, unsigned int len)
@@ -96,25 +100,73 @@ static int cmd_getfile(const rc_req *q)
     return ok ? 0 : -1;
 }
 
-/* PUT: b = size; the bytes follow the path; status = bytes written */
+/* PUT: b = size; the bytes follow the path; status = bytes written.
+ * c != 0: acknowledged every c bytes (RC_PUT_ACK), the data only after the first one */
+static int put_ack(unsigned int got)
+{
+    if (send_resp(RC_PUT_ACK, got) < 0) return -1;
+    return CMD_TX_FLUSH();
+}
+
 static int cmd_putfile(const rc_req *q)
 {
     CMD_IO_BUF(buf);
     char path[CMD_PATH_MAX];
+    unsigned int win = q->c, got = 0, left = q->b;
+    int fill = 0, written = 0;
     if (recv_path(q, path, sizeof(path)) < 0) return -1;
     SceUID fd = sceIoOpen(path, PSP_O_WRONLY | PSP_O_CREAT | PSP_O_TRUNC, 0777);
-    unsigned int left = q->b;
-    int written = 0;
+    if (win) {
+        if (fd < 0) return send_resp(fd, 0);    /* refused: no data comes */
+        if (put_ack(0) < 0) { sceIoClose(fd); return -1; }
+    }
     while (left) {
-        int n = left > CMD_IO_CHUNK ? CMD_IO_CHUNK : (int)left;
-        if (tx_recv(buf, n, 30000) < 0) { if (fd >= 0) sceIoClose(fd); return -1; }
-        if (fd >= 0 && sceIoWrite(fd, buf, n) == n) written += n;
+        int n = left > (unsigned)(CMD_IO_CHUNK - fill) ? CMD_IO_CHUNK - fill : (int)left;
+        if (win && (unsigned)n > win - got % win) n = win - got % win;
+        if (tx_recv(buf + fill, n, 30000) < 0) { if (fd >= 0) sceIoClose(fd); return -1; }
+        fill += n;
+        got += n;
         left -= n;
+        /* acknowledged before the write: the PC sends on meanwhile */
+        if (win && (got % win == 0 || !left) && put_ack(got) < 0) {
+            if (fd >= 0) sceIoClose(fd);
+            return -1;
+        }
+        if (fill == CMD_IO_CHUNK || !left) {
+            if (fd >= 0 && sceIoWrite(fd, buf, fill) == fill) written += fill;
+            fill = 0;
+        }
     }
     if (fd < 0) return send_resp(fd, 0);
     sceIoClose(fd);
     cmd_log("put %s: %d bytes", path, written);
     return send_resp(written == (int)q->b ? written : -4, 0);
+}
+
+/* COPY: a = source path length, b = target path length (PSPLink: host0: to the Memory Stick) */
+static int cmd_copy(const rc_req *q)
+{
+    CMD_IO_BUF(buf);
+    char src[CMD_PATH_MAX], dst[CMD_PATH_MAX];
+    rc_req q2 = *q;
+    if (recv_path(q, src, sizeof(src)) < 0) return -1;
+    q2.a = q->b;
+    if (recv_path(&q2, dst, sizeof(dst)) < 0) return -1;
+    SceUID in = sceIoOpen(src, PSP_O_RDONLY, 0);
+    if (in < 0) return send_resp(in, 0);
+    SceUID out = sceIoOpen(dst, PSP_O_WRONLY | PSP_O_CREAT | PSP_O_TRUNC, 0777);
+    if (out < 0) { sceIoClose(in); return send_resp(out, 0); }
+    int n, total = 0, err = 0;
+    while ((n = sceIoRead(in, buf, CMD_IO_CHUNK)) > 0) {
+        int w = sceIoWrite(out, buf, n);
+        if (w != n) { err = w < 0 ? w : -4; break; }
+        total += n;
+    }
+    if (n < 0) err = n;
+    sceIoClose(in);
+    sceIoClose(out);
+    cmd_log("copy %s -> %s: %d bytes, %08X", src, dst, total, err);
+    return send_resp(err ? err : total, 0);
 }
 
 /* DELETE: a file, or an empty folder; status = result of sceIoRemove / sceIoRmdir */
@@ -290,7 +342,9 @@ static int skip_payload(const rc_req *q)
     case RC_CMD_GETFILE: case RC_CMD_DELETE: case RC_CMD_LIST: case RC_CMD_MKDIR:
     case RC_CMD_RUN: case RC_CMD_LOAD:
         left = q->a; break;
-    case RC_CMD_PUTFILE:
+    case RC_CMD_PUTFILE:            /* acknowledged: the data comes only after the first ack */
+        left = q->c ? q->a : q->a + q->b; break;
+    case RC_CMD_COPY:
         left = q->a + q->b; break;
     }
     while (left) {
@@ -306,18 +360,19 @@ static int skip_payload(const rc_req *q)
 static int uses_ms(unsigned int cmd)
 {
     return cmd == RC_CMD_GETFILE || cmd == RC_CMD_PUTFILE || cmd == RC_CMD_DELETE || cmd == RC_CMD_LIST
-        || cmd == RC_CMD_MKDIR || cmd == RC_CMD_RUN || cmd == RC_CMD_LOAD || cmd == RC_CMD_REBOOT;
+        || cmd == RC_CMD_MKDIR || cmd == RC_CMD_RUN || cmd == RC_CMD_LOAD || cmd == RC_CMD_REBOOT
+        || cmd == RC_CMD_COPY;
 }
 
 /*
  * One request: < 0 = drop the client. One command at a time across both
  * links (rcLock): a screenshot or a load in progress is the kernel's single
- * one. PING, PAD and USB never wait for the lock.
+ * one. PING, PAD, USB and SYNC never wait for the lock.
  */
 static int cmd_dispatch(const rc_req *q)
 {
     int r, locked = 0;
-    if (q->cmd != RC_CMD_PING && q->cmd != RC_CMD_PAD && q->cmd != RC_CMD_USB) {
+    if (q->cmd != RC_CMD_PING && q->cmd != RC_CMD_PAD && q->cmd != RC_CMD_USB && q->cmd != RC_CMD_SYNC) {
         if (rcLock(1) < 0) {
             if (skip_payload(q) < 0) return -1;
             return send_resp(RC_ERR_BUSY, 0);
@@ -349,6 +404,8 @@ static int cmd_dispatch(const rc_req *q)
     case RC_CMD_PAD:     r = cmd_pad(q); break;
     case RC_CMD_FPS:     r = cmd_fps(q); break;
     case RC_CMD_USB:     r = send_resp(cmd_usb((int)q->a), 0); break;
+    case RC_CMD_COPY:    r = cmd_copy(q); break;
+    case RC_CMD_SYNC:    r = send_resp(RC_USB_RESET_ACK, q->a); break;
     default:             r = send_resp(-1, 0); break;
     }
     if (locked) rcLock(0);

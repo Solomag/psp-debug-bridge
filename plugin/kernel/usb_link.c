@@ -9,6 +9,9 @@
  * PSP writes to it, and it is mounted fresh afterwards) and the system's
  * storage driver starts. Back on the command over Wi-Fi or when the cable is
  * pulled. Never both at once.
+ *
+ * PSPLink (psplink.c): while its USBHostFS module is loaded the port is
+ * PSPLink's; our device is off and the stream goes through its channel.
  */
 #include <pspkernel.h>
 #include <pspsdk.h>
@@ -24,6 +27,7 @@
 #include "rc_lib.h"
 #include "kpriv.h"
 #include "usb.h"
+#include "psplink.h"
 
 volatile int g_storage;
 
@@ -34,6 +38,7 @@ static volatile unsigned int s_switch_at;   /* sceKernelGetSystemTimeLow() */
 static volatile int s_drop;         /* stop serving: a switch is due */
 static int s_xmb;
 static volatile int s_aside;        /* 0, or RC_USBST_XMB_CONN / RC_USBST_SYSTEM: the system has the port */
+static volatile int s_pl;           /* PSPLink has the port: the stream goes through its channel */
 
 /* the system's storage driver is there and it is not our storage mode */
 static int xmb_storage(void)
@@ -158,6 +163,7 @@ static void charge_tick(void)
 /* what rcStatus() reports: RC_USBST_* */
 int usb_link_state(void)
 {
+    if (s_pl) return RC_USBST_PSPLINK;
     if (!s_started) return RC_USBST_OFF;
     if (g_storage) return RC_USBST_STORAGE;
     if (s_aside) return s_aside;
@@ -190,7 +196,14 @@ static int s_tx_busy[2];            /* queued in USB send slot 0 / 1 */
 
 int usb_link_attached(void)
 {
+    if (s_pl) return pl_connected();
     return s_started && !g_storage && usb_attached();
+}
+
+/* the PC is (still) there: our device configured, or PSPLink's */
+static int link_up(void)
+{
+    return s_pl ? pl_connected() : usb_attached();
 }
 
 int usb_link_wait(int ms)
@@ -236,6 +249,7 @@ static int tx_kick(void)
 {
     int slot = s_tx_cur, n = s_tx_len;
     s_tx_len = 0;
+    if (s_pl) return n ? pl_write(s_tx[slot], n) : 0;   /* PSPLink sends it whole, waiting */
     if (usb_reset_pending()) {          /* the PC started over: stop a long answer at once */
         tx_drain();
         return -1;
@@ -280,6 +294,19 @@ static int tx_send(const void *p, int n)
 static int rx_fill(int ms)
 {
     if (tx_flush() < 0) return -1;
+    if (s_pl) {
+        /* a request in parts, or file data, comes at once: no long wait there */
+        if (ms < 0 || ms > 5000) ms = ms < 0 ? -1 : 5000;
+        int i;
+        for (i = 1;; i++) {
+            if (s_drop || !pl_present()) return -1;
+            if (i % 10 == 0 && pl_bind(RC_PSPLINK_CHANNEL) < 0) return -1;  /* PSPLink restarted its USB? */
+            int r = pl_read(s_rx, RX_SIZE, 100);
+            if (r > 0) { s_rx_len = r; s_rx_pos = 0; return 1; }
+            if (pl_channel() < 0) return -1;
+            if (ms >= 0 && (ms -= 100) <= 0) return 0;
+        }
+    }
     for (;;) {
         if (usb_reset_pending()) return -1;         /* the PC starts over */
         if (s_drop || xmb_conn()) return -1;
@@ -311,7 +338,7 @@ static int tx_nap(int ms)
 {
     for (; ms > 0; ms -= 50) {
         sceKernelDelayThread((ms < 50 ? ms : 50) * 1000);
-        if (!usb_attached() || usb_reset_pending()) return 1;
+        if (!link_up() || (!s_pl && usb_reset_pending())) return 1;
     }
     return 0;
 }
@@ -327,13 +354,13 @@ static int tx_nap(int ms)
 #define cmd_game k_game
 #define cmd_ip k_net_ip
 #define cmd_net k_net_name
-static const char *cmd_link(void) { return "usb"; }
+static const char *cmd_link(void) { return s_pl ? "psplink" : "usb"; }
 
 static int cmd_status_text(char *t, int max)
 {
     int st = rcStatus();
-    int n = kformat(t, max, "%s %s link=usb mode=%s game=%s ip=%s net=%s hooks=%d vsh=%d free=%uKB usb=%s",
-                    RC_PRODUCT, RC_VERSION, k_mode(), k_game(), k_net_ip(), k_net_name(), st & 0xFF,
+    int n = kformat(t, max, "%s %s link=%s mode=%s game=%s ip=%s net=%s hooks=%d vsh=%d free=%uKB usb=%s",
+                    RC_PRODUCT, RC_VERSION, cmd_link(), k_mode(), k_game(), k_net_ip(), k_net_name(), st & 0xFF,
                     (st & RC_STATUS_VSH) != 0, k_free_kb(), rc_usb_state_name(st >> RC_STATUS_USB_SHIFT & 15));
     return n > max - 1 ? max - 1 : n;
 }
@@ -342,6 +369,7 @@ static int cmd_usb(int mode) { return rcUsbMode(mode); }
 
 #define CMD_IO_CHUNK 16384
 #define CMD_IO_STATIC                   /* one thread serves USB: the file buffer need not be on its stack */
+#define CMD_TX_FLUSH() tx_flush()
 #include "cmds.c"
 
 static void serve(void)
@@ -349,7 +377,7 @@ static void serve(void)
     rc_req q;
     tx_drain();                     /* no send of the last round is left queued */
     s_rx_len = s_rx_pos = s_tx_len = 0;
-    int reset = usb_reset_pending();
+    int reset = s_pl ? 0 : usb_reset_pending();    /* PSPLink: the PC sends RC_CMD_SYNC */
     if (reset) {
         /* a new session: everything before is dropped, a half-received transfer too;
          * the PC reads up to this ack, which carries its session number */
@@ -366,6 +394,7 @@ static void serve(void)
         if (q.magic != RC_REQ_MAGIC) {
             /* out of step (a PC tool killed halfway): drop what is buffered and say so */
             s_rx_len = s_rx_pos = 0;
+            if (s_pl) pl_flush();
             send_resp(-2, 0);
             if (tx_flush() < 0) break;
             continue;
@@ -471,6 +500,7 @@ int rcUsbMode(int mode)
 {
     int k1 = pspSdkSetK1(0), ret = 0;
     if (mode != RC_USBMODE_LINK && mode != RC_USBMODE_STORAGE) ret = -1;
+    else if (s_pl) ret = RC_USB_ERR_PSPLINK;
     else if (!s_started) ret = RC_USB_ERR_OFF;
     else if (s_aside || xmb_conn()) ret = RC_USB_ERR_XMB;
     else if (mode == RC_USBMODE_STORAGE && !s_xmb) ret = RC_USB_ERR_MODE;
@@ -489,6 +519,45 @@ int rcUsbMode(int mode)
 /* the thread                                                          */
 /* ------------------------------------------------------------------ */
 
+/*
+ * PSPLink loaded: our device leaves the port (PSPLink's own USB start may have
+ * failed while ours held it: psplink.c starts PSPLink's device then) and the
+ * commands go through its channel. Back to our device when it unloads.
+ * 1: handled (PSPLink there or just gone), 0: not there.
+ */
+static int psplink_round(int *on_line)
+{
+    if (!s_pl) {
+        if (!pl_present() || g_storage) return 0;
+        log_msg("psplink: PSPLink is loaded, our USB device %s", s_started ? "steps aside" : "stays off");
+        if (s_started) usb_link_down();
+        s_aside = 0;
+        *on_line = 0;
+        s_pl = 1;
+    }
+    if (!pl_present()) {
+        s_pl = 0;
+        *on_line = 0;
+        int u = s_started ? usb_link_up() : usb_start();
+        log_msg("psplink: PSPLink is gone, our USB device %X", u);
+        if (u == 0) s_started = 1;
+        return 1;
+    }
+    if (pl_bind(RC_PSPLINK_CHANNEL) < 0) {
+        sceKernelDelayThread(1000 * 1000);
+        return 1;
+    }
+    if (!pl_connected()) {
+        if (*on_line) { log_msg("psplink: PC gone"); *on_line = 0; }
+        sceKernelDelayThread(200 * 1000);
+        return 1;
+    }
+    if (!*on_line) { log_msg("psplink: PC connected (channel %d)", pl_channel()); *on_line = 1; }
+    serve();                        /* returns when PSPLink's link or our channel goes */
+    sceKernelDelayThread(20 * 1000);
+    return 1;
+}
+
 static int usb_thread(SceSize args, void *argp)
 {
     (void)args; (void)argp;
@@ -506,17 +575,28 @@ static int usb_thread(SceSize args, void *argp)
         sceKernelDelayThread(2 * 1000 * 1000);
     } else {
         sceKernelDelayThread(1000 * 1000);
+        /* PSPLink's loader is up: its USB module comes in a moment, leave the port to it */
+        for (i = 0; i < 50 && !pl_present()
+                    && (sceKernelFindModuleByName("PSPLINKLOADER") || sceKernelFindModuleByName("PSPLINK")); i++)
+            sceKernelDelayThread(100 * 1000);
     }
-    for (i = 0; i < 15; i++) {
+    for (i = 0; i < 15 && !pl_present(); i++) {
         r = usb_start();
         if (r == 0) break;
         sceKernelDelayThread(2 * 1000 * 1000);
     }
-    log_msg("usb: start %X (pid %X)", r, RC_USB_PID);
-    if (r != 0) return sceKernelExitDeleteThread(0);
-    s_started = 1;
+    if (!pl_present()) log_msg("usb: start %X (pid %X)", r, RC_USB_PID);
+    if (r == 0) s_started = 1;
 
     for (;;) {
+        if (psplink_round(&on_line)) continue;
+        if (!s_started) {
+            /* PSPLink had the port from the start, or our device would not start: tried every 2 s */
+            r = usb_start();
+            if (r == 0) { s_started = 1; log_msg("usb: start %X (pid %X)", r, RC_USB_PID); }
+            else sceKernelDelayThread(2 * 1000 * 1000);
+            continue;
+        }
         int now_mode = g_storage ? RC_USBMODE_STORAGE : RC_USBMODE_LINK;
         if (s_want != now_mode) {
             while ((int)(s_switch_at - sceKernelGetSystemTimeLow()) > 0)

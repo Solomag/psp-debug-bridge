@@ -770,6 +770,8 @@ int rcInfo(int *out, int n)
     v[RC_INFO_BATT_MV]      = power_call(0x483CE86B);   /* scePowerGetBatteryVolt */
     v[RC_INFO_BATT_TEMP]    = power_call(0x28E12023);   /* scePowerGetBatteryTemp */
     v[RC_INFO_BATT_EXISTS]  = power_call(0x0AFD0D8B);   /* scePowerIsBatteryExist */
+    v[RC_INFO_BATT_FULL_MAH]   = power_call(0xFD18A0FF); /* scePowerGetBatteryFullCapacity */
+    v[RC_INFO_BATT_REMAIN_MAH] = power_call(0x94F5A53F); /* scePowerGetBatteryRemainCapacity */
     v[RC_INFO_CHARGING]     = power_call(0x1E490401);   /* scePowerIsBatteryCharging */
     v[RC_INFO_AC]           = power_call(0x87440F5E);   /* scePowerIsPowerOnline */
     v[RC_INFO_CPU_MHZ]      = power_call(0xFEE03A2F);   /* scePowerGetCpuClockFrequency */

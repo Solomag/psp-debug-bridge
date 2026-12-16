@@ -136,6 +136,8 @@ enum {
     RC_INFO_HEN_MINOR, RC_INFO_APITYPE, RC_INFO_KFREE_KB,
     RC_INFO_USB_CHARGE,     /* 1: pspdb asked the PSP to charge from USB (our link holds the port) */
     RC_INFO_XMB_USB_CHARGE, /* the XMB setting "USB Charge": 1 on, 0 off, < 0 unreadable */
+    RC_INFO_BATT_FULL_MAH,  /* full capacity the battery reports (mAh), < 0 unreadable */
+    RC_INFO_BATT_REMAIN_MAH,/* remaining capacity (mAh) */
     RC_INFO_COUNT
 };
 

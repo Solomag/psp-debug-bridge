@@ -45,13 +45,20 @@ static int split3(const char *l, int n, const char **g, int *gn, const char **p,
 static int is_on(const char *s, int n) { return n >= 1 && (s[0] == '1' || (n >= 2 && lower(s[0]) == 'o' && lower(s[1]) == 'n')); }
 
 /* which of vsh(1) umd(2) homebrew(4) a group field covers: "game" = umd + homebrew, "always" = all three */
+static int eq_ci(const char *s, int n, const char *w)
+{
+    if ((int)strlen(w) != n) return 0;
+    for (int i = 0; i < n; i++) if (lower(s[i]) != w[i]) return 0;
+    return 1;
+}
+
 static int games(const char *g, int n)
 {
-    if (n == 3 && !strncmp(g, "vsh", 3)) return 1;
-    if (n == 3 && !strncmp(g, "umd", 3)) return 2;
-    if (n == 8 && !strncmp(g, "homebrew", 8)) return 4;
-    if (n == 4 && !strncmp(g, "game", 4)) return 6;
-    if (n == 6 && !strncmp(g, "always", 6)) return 7;
+    if (eq_ci(g, n, "vsh")) return 1;
+    if (eq_ci(g, n, "umd")) return 2;
+    if (eq_ci(g, n, "homebrew")) return 4;
+    if (eq_ci(g, n, "game")) return 6;
+    if (eq_ci(g, n, "always")) return 7;
     return 0;
 }
 
@@ -63,6 +70,10 @@ int pe_edit(const char *in, int inlen, char *out, int outmax, int mode, pe_repor
     const char *eol = "\r\n";
     for (int i = 0; i < inlen; i++) if (in[i] == '\n' && (i == 0 || in[i - 1] != '\r')) { eol = "\n"; break; }
     int eoln = (int)strlen(eol), covered = 0, p = 0, last_nl = 1;
+    if (inlen >= 3 && (unsigned char)in[0] == 0xEF && (unsigned char)in[1] == 0xBB && (unsigned char)in[2] == 0xBF) {
+        put(&k, in, 3);   /* UTF-8 BOM: kept, not part of the first line */
+        p = 3;
+    }
     while (p < inlen) {
         int e = p;
         while (e < inlen && in[e] != '\n') e++;
@@ -78,16 +89,20 @@ int pe_edit(const char *in, int inlen, char *out, int outmax, int mode, pe_repor
             && split3(l, ln, &g, &gn, &pa, &pn, &s, &sn)) {
             int ours = ends_with_ci(pa, pn, "pspdb/pspdb.prx");
             int old = ends_with_ci(pa, pn, "remotecontrol/remotectrl.prx");
-            int on = is_on(s, sn);
+            int tn = 0;   /* the state word itself; a comment after it ("on ; note") stays */
+            while (tn < sn && s[tn] != ' ' && s[tn] != '\t' && s[tn] != '#' && s[tn] != ';') tn++;
+            int on = is_on(s, tn);
             if (ours) {
                 r.found++;
                 handled = 1;
                 int want = mode == PE_INSTALL;
-                if (on != want && sn <= 3) {
+                if (on) r.was_on++;
+                if (on != want && tn <= 3) {
                     /* same line, only the state changed: "game, path, on|off" keeps game and path as written */
                     int sfx = (int)(s - l);
                     put(&k, l, sfx);
                     put(&k, want ? "on" : "off", want ? 2 : 3);
+                    put(&k, s + tn, ln - (int)(s - l) - tn);
                     if (want) r.turned_on++; else r.turned_off++;
                     on = want;
                 } else {
@@ -99,6 +114,7 @@ int pe_edit(const char *in, int inlen, char *out, int outmax, int mode, pe_repor
                 int sfx = (int)(s - l);
                 put(&k, l, sfx);
                 put(&k, "off", 3);
+                put(&k, s + tn, ln - (int)(s - l) - tn);
                 r.old_off++;
                 handled = 1;
             } else if (old && on) {

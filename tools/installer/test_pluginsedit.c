@@ -32,6 +32,13 @@ int main(void)
     check("game-covers", "game, " P ", on\r\nvsh, " P ", on\r\n", PE_INSTALL,
           "game, " P ", on\r\nvsh, " P ", on\r\n", 2, 0);
     check("always-covers", "always, " P ", on\r\n", PE_INSTALL, "always, " P ", on\r\n", 1, 0);
+    check("comment-after-state", "vsh, " P ", off ; note\r\numd, " P ", on # x\r\nhomebrew, " P ", on\r\n", PE_INSTALL,
+          "vsh, " P ", on ; note\r\numd, " P ", on # x\r\nhomebrew, " P ", on\r\n", 3, 0);
+    check("disable-comment", "vsh, " P ", on ; note\r\n", PE_DISABLE, "vsh, " P ", off ; note\r\n", 1, 0);
+    check("upper-case", "VSH, " P ", ON\r\nUMD, " P ", ON\r\nHomebrew, " P ", ON\r\n", PE_INSTALL,
+          "VSH, " P ", ON\r\nUMD, " P ", ON\r\nHomebrew, " P ", ON\r\n", 3, 0);
+    check("bom", "\xEF\xBB\xBFvsh, " P ", on\r\numd, " P ", on\r\nhomebrew, " P ", on\r\n", PE_INSTALL,
+          "\xEF\xBB\xBFvsh, " P ", on\r\numd, " P ", on\r\nhomebrew, " P ", on\r\n", 3, 0);
     check("one-missing", "vsh, " P ", on\r\numd, " P ", on\r\n", PE_INSTALL,
           "vsh, " P ", on\r\numd, " P ", on\r\nhomebrew, " P ", on\r\n", 3, 1);
     check("old-off", "vsh, ms0:/SEPLUGINS/RemoteControl/remotectrl.prx, on\r\n", PE_INSTALL,

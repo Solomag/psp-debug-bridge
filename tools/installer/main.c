@@ -32,9 +32,11 @@ static int exists(const char *p) { SceIoStat st; return sceIoGetstat(p, &st) >= 
 static int read_all(const char *path)
 {
     SceUID fd = sceIoOpen(path, PSP_O_RDONLY, 0);
-    if (fd < 0) return 0;
+    if (fd == (int)0x80010002) return 0;      /* no such file */
+    if (fd < 0) return -1;                    /* there, but cannot be opened: never treat as empty */
     int n = sceIoRead(fd, g_in, MAXF);
-    int more = n == MAXF ? sceIoRead(fd, g_out, 1) : 0;
+    char extra;
+    int more = n == MAXF ? sceIoRead(fd, &extra, 1) : 0;
     sceIoClose(fd);
     return n < 0 || more > 0 ? -1 : n;
 }
@@ -62,14 +64,19 @@ static int do_edit(int mode)
     pe_report r;
     int m = pe_edit(g_in, n, g_out, sizeof(g_out), mode, &r);
     if (m < 0) { pspDebugScreenPrintf("PLUGINS.TXT would get too big: not touched.\n"); return -1; }
+    if (m > MAXF) { pspDebugScreenPrintf("PLUGINS.TXT would get over %d bytes: not touched.\n", MAXF); return -1; }
     if (m == n && !memcmp(g_in, g_out, n)) {
         pspDebugScreenPrintf(mode == PE_INSTALL ? "Nothing to change: the plugin is already switched on.\n"
                                                 : "Nothing to change: the plugin is already off.\n");
         return 0;
     }
-    if (n > 0 && !exists(BACKUP) && write_all(BACKUP, g_in, n) < 0) {
-        pspDebugScreenPrintf("Cannot write the backup copy: PLUGINS.TXT not touched.\n");
-        return -1;
+    int made = 0;
+    if (n > 0 && !exists(BACKUP)) {
+        if (write_all(BACKUP, g_in, n) < 0) {
+            pspDebugScreenPrintf("Cannot write the backup copy: PLUGINS.TXT not touched.\n");
+            return -1;
+        }
+        made = 1;
     }
     if (write_all(PLUGINS, g_out, m) < 0) { pspDebugScreenPrintf("Cannot write PLUGINS.TXT.\n"); return -1; }
     int chk = read_all(PLUGINS);
@@ -82,7 +89,8 @@ static int do_edit(int mode)
     else
         pspDebugScreenPrintf("Done: %d line(s) switched off", r.turned_off);
     if (r.old_off) pspDebugScreenPrintf(", %d old RemoteControl line(s) switched off", r.old_off);
-    pspDebugScreenPrintf(".\nA copy of the old file: PLUGINS.TXT.pspdb-backup\n\nRestart the PSP now (power off and on) to %s.\n",
+    pspDebugScreenPrintf(made ? ".\nA copy of the old file: PLUGINS.TXT.pspdb-backup\n\nRestart"
+                              : ".\nThe backup copy from the first change (PLUGINS.TXT.pspdb-backup) stays as it was.\n\nRestart the PSP now (power off and on) to %s.\n",
                          mode == PE_INSTALL ? "load the plugin" : "unload the plugin");
     return 1;
 }
@@ -102,7 +110,7 @@ int main(void)
         int n = read_all(PLUGINS);
         pe_report r;
         if (n >= 0 && pe_edit(g_in, n, g_out, sizeof(g_out), PE_DISABLE, &r) >= 0)
-            pspDebugScreenPrintf("PLUGINS.TXT: pspdb lines found: %d, on: %d\n\n", r.found, r.enabled);
+            pspDebugScreenPrintf("PLUGINS.TXT: pspdb lines found: %d, on: %d\n\n", r.found, r.was_on);
         pspDebugScreenPrintf("X        switch the plugin on (vsh, umd, homebrew)\nTRIANGLE switch it off\nO        quit\n\n");
         if (!have) pspDebugScreenPrintf("(switching on is blocked until the files are there)\n\n");
 

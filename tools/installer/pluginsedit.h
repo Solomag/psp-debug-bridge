@@ -6,6 +6,7 @@ enum { PE_INSTALL = 0, PE_DISABLE = 1 };
 
 typedef struct {
     int found;      /* pspdb lines found */
+    int was_on;     /* pspdb lines that were on in the input */
     int enabled;    /* pspdb lines now on */
     int turned_on;  /* pspdb lines switched off -> on (install) */
     int turned_off; /* pspdb lines switched on -> off (disable) */

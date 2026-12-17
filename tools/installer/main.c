@@ -97,7 +97,13 @@ static int do_edit(int mode)
 
 int main(void)
 {
-    pspDebugScreenInit();
+    /* own display setup: pspDebugScreenInit() passes the uncached VRAM address 0x44000000 to
+     * sceDisplaySetFrameBuf, which leaves the screen black on a PSP-3000 with ARK 6.61; the plain
+     * address 0x04000000 works (and lets the debug link's screenshot see the frame) */
+    sceDisplaySetMode(0, 480, 272);
+    sceDisplaySetFrameBuf((void *)0x04000000, 512, PSP_DISPLAY_PIXEL_FORMAT_8888, PSP_DISPLAY_SETBUF_NEXTFRAME);
+    sceDisplayWaitVblankStart();
+    pspDebugScreenInitEx((void *)0x44000000, PSP_DISPLAY_PIXEL_FORMAT_8888, 0);
     int th = sceKernelCreateThread("cb", cb_thread, 0x11, 0xFA0, 0, NULL);
     if (th >= 0) sceKernelStartThread(th, 0, NULL);
     sceCtrlSetSamplingCycle(0);

@@ -2,6 +2,9 @@
 
 Full release notes are on the [Releases](../../releases) page. Updating: copy `SEPLUGINS/pspdb/` over the old one and reboot the PSP; take `pc/` from the same release.
 
+## 2.5.1
+- Fix: the setup program showed a black screen on PSP-3000 / ARK 6.61 (it now sets the frame buffer itself). The debug link's `shot` can now capture it too.
+
 ## 2.5.0
 - **Setup program** `PSP/GAME/pspdb_setup` in the zip: switches the plugin on in `PLUGINS.TXT` (X) or off (triangle), switches an old RemoteControl 1.x off, keeps a backup copy. No hand editing needed.
 - Plugin icon `ICON0.PNG` and the `.pspdx` file for the PSPDX catalog.

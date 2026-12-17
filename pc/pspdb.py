@@ -669,6 +669,13 @@ class Psp:
         self.warn_version(text)
         return text
 
+    def ping1(self) -> str:
+        """ping without retries (the version probe must not delay a command on a dead link)"""
+        st, data = self.request(CMD_PING)
+        text = data.decode("utf-8", "replace")
+        self.warn_version(text)
+        return text
+
     _version_warned = False
 
     def warn_version(self, text: str) -> None:
@@ -1372,7 +1379,7 @@ def command(p: "Psp", cmd: str, args: list[str], ms: int) -> int:
     """Run one command; 2 = unknown command. Errors raise PspError."""
     if cmd in ("shot", "put", "get", "rm", "run", "load", "view", "press", "info", "ls", "mkdir") and not Psp._version_warned:
         try:
-            p.ping()            # one cheap round trip: warns when plugin and tool are from different releases
+            p.ping1()           # one cheap round trip: warns when plugin and tool are from different releases
         except (PspError, OSError):
             pass
     if cmd == "ping":

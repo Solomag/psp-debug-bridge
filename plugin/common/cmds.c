@@ -72,20 +72,36 @@ static int cmd_shot(const rc_req *q)
     return ok ? 0 : -1;
 }
 
-/* put, copy, delete and mkdir never touch the PSP's own flash (flash0: flash1: ...): a wrong
- * write there can brick the PSP. Case-insensitive, also "flashN:" with a name before it. */
+/* put, copy, delete and mkdir never touch the PSP's own flash or raw storage devices (flash0:
+ * flash1: lflash0:0,1 fatfmt0: ipl: msstor0p1: ...): a wrong write there can brick the PSP.
+ * Refused when the device part (before the first ':'), compared without case, contains one of
+ * the names; and when "flashN:" / "lflash" shows up anywhere (a path that wanders into a device). */
+static int ci_has(const char *s, const char *end, const char *w)
+{
+    for (; s < end; s++) {
+        int i = 0;
+        for (; w[i] && s + i < end; i++) {
+            char c = s[i];
+            if (c >= 'A' && c <= 'Z') c += 32;
+            if (c != w[i]) break;
+        }
+        if (!w[i]) return 1;
+    }
+    return 0;
+}
+
 static int flash_path(const char *p)
 {
-    static const char pre[] = "flash";
-    const char *q = p;
-    while (*q == ' ' || *q == '/') q++;
-    int i = 0;
-    for (; pre[i]; i++) {
-        char c = q[i];
-        if (c >= 'A' && c <= 'Z') c += 32;
-        if (c != pre[i]) return 0;
-    }
-    return 1;
+    static const char *const dev[] = { "flash", "fatfmt", "ipl", "msstor", "fatmsfmt", 0 };
+    const char *end = p;
+    while (*end && *end != ':') end++;
+    const char *all = p;
+    while (*all) all++;
+    int i;
+    if (*end == ':')
+        for (i = 0; dev[i]; i++) if (ci_has(p, end, dev[i])) return 1;
+    return ci_has(p, all, "flash0:") || ci_has(p, all, "flash1:") || ci_has(p, all, "flash2:")
+        || ci_has(p, all, "flash3:") || ci_has(p, all, "lflash");
 }
 
 /* path of a.length bytes follows the request */

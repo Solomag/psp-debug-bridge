@@ -63,7 +63,7 @@
 ## Установка
 
 1. Скачай `pspdb-<версия>.zip` из [Releases](../../releases) или собери сам (см. ниже).
-2. Скопируй папку `SEPLUGINS/pspdb/` на карту памяти в `ms0:/SEPLUGINS/pspdb/`.
+2. В zip лежат плагин (`SEPLUGINS/pspdb/`) и утилита для ПК (`pc/`). Скопируй папку `SEPLUGINS/pspdb/` на карту памяти в `ms0:/SEPLUGINS/pspdb/`.
 3. Добавь в `ms0:/SEPLUGINS/PLUGINS.TXT` строки:
    ```
    vsh, ms0:/SEPLUGINS/pspdb/pspdb.prx, on
@@ -124,7 +124,7 @@
 
 ## Утилита на ПК
 
-Нужен Python 3.10 или новее. Для Wi-Fi хватает стандартной библиотеки (Tk для `pspdb view`); для USB нужны pyusb и libusb-package.
+Она лежит в zip релиза, в `pc/` (та же папка есть в репозитории). Держи `pc/pspdb.py` и плагин из одного релиза: при разных версиях утилита предупредит. Нужен Python 3.10 или новее. Для Wi-Fi хватает стандартной библиотеки (Tk для `pspdb view`); для USB нужны pyusb и libusb-package.
 
 ```
 python pc/pspdb.py ping                         # USB, если кабель подключён, иначе Wi-Fi
@@ -206,9 +206,23 @@ GitHub Actions (`.github/workflows/build.yml`) собирает так же в �
 
 На Windows собирай из WSL. `tools/testprx` — небольшой тестовый модуль для `pspdb load`.
 
+## Статус: бета
+
+Проверено на одной PSP-3000 (6.61, ARK 5.3.0 + cIPL) и Windows 10. Остальное — присылайте отчёты:
+
+| | Проверено | Не проверено |
+|---|---|---|
+| PSP | PSP-3000 | PSP-1000, 2000, Street, Go; PS Vita (Adrenaline) |
+| Прошивка / CFW | 6.61, ARK 5.3.0 | другие версии ARK, PRO, ME, 6.60 |
+| ПК | Windows 10 (USB, Wi-Fi, PSPLink) | Windows 11, Linux, macOS (только по коду) |
+| Батарея | одна неоригинальная | штатная |
+
+Открывай issue с выводом `pspdb info`, моделью PSP, прошивкой/CFW и что делал. Поддержка — по возможности, один автор и одна PSP. Прочитай [SECURITY.md](SECURITY.md) перед использованием в чужой сети. Не связано с Sony и не одобрено ею; используй на свой риск.
+
 ## Ограничения
 
 - Один клиент с ПК на канал.
+- Входа нет: любой в Wi-Fi-сети PSP или на её кабеле может ей пользоваться (см. [SECURITY.md](SECURITY.md)). `put`, `rm` и `mkdir` отказывают на собственной флеш-памяти PSP (`flash0:`, `flash1:`, ...).
 - По USB в игре Wi-Fi на этот запуск остаётся выключенным (при `usb_skips_wifi=1`); если вынуть кабель, он не поднимется.
 - `pspdb usb storage` работает только в XMB.
 - Из PSPLink не выйти кнопкой HOME (выходи `pspdb exit` или `exit` в pspsh), а на Windows перезапущенному usbhostfs_pc нужно переподключить кабель (см. «Вместе с PSPLink»).
@@ -236,4 +250,4 @@ pspdb добавляет всё это по USB или Wi-Fi в одном пл�
 
 ## Лицензия
 
-GPL-3.0, см. [LICENSE](LICENSE). `plugin/kernel/usb.c` и `usb.h` взяты из psp-usb-capture, Copyright (c) 2026 AfinaLoves, по лицензии MIT; её уведомление сохранено в этих файлах. `plugin/kernel/crash_asm.S` взят из PSPLink (psplinkusb), Copyright (c) 2005-2007 James F и другие, по лицензии BSD-3-Clause; уведомление и текст лицензии сохранены в этом файле.
+GPL-3.0, см. [LICENSE](LICENSE); тексты лицензий MIT и BSD-3-Clause для чужих частей — в [THIRD-PARTY-NOTICES.txt](THIRD-PARTY-NOTICES.txt). `plugin/kernel/usb.c` и `usb.h` взяты из psp-usb-capture, Copyright (c) 2026 AfinaLoves, по лицензии MIT; её уведомление сохранено в этих файлах. `plugin/kernel/crash_asm.S` взят из PSPLink (psplinkusb), Copyright (c) 2005-2007 James F и другие, по лицензии BSD-3-Clause; уведомление и текст лицензии сохранены в этом файле.

@@ -83,7 +83,8 @@ USB_ERRORS = {-1: "bad mode", -2: "storage mode works in the XMB only (quit the 
               -4: "no USB cable in the PSP",
               -5: "the XMB's own USB Connection has the port: leave it on the PSP (O) or unplug the cable",
               -6: "PSPLink has the USB port (pspdb uses its connection)"}
-ERR_BUSY, ERR_STORAGE = -20, -21
+ERR_BUSY, ERR_STORAGE, ERR_PROTECTED = -20, -21, -22
+PC_VERSION = "2.4.3"      # the plugin version this tool was released with (tools/package.sh checks it)
 USB_VID, USB_PID = 0x054C, 0x01CE
 USB_EP_IN, USB_EP_OUT, USB_PACKET = 0x81, 0x02, 64
 USB_REQ_RESET, USB_RESET_ACK = 1, -30
@@ -622,6 +623,8 @@ class Psp:
             self.last_io = time.monotonic()
         if st == ERR_BUSY:
             raise PspError("the PSP is busy with a command from the other link (USB or Wi-Fi); try again")
+        if st == ERR_PROTECTED:
+            raise PspError("refused: pspdb does not write to the PSP's own flash (flash0: flash1: ...)")
         if st == ERR_STORAGE:
             raise StorageMode("the Memory Stick is the PC's now (USB storage mode): `pspdb usb back` first")
         return st, data
@@ -662,7 +665,22 @@ class Psp:
 
     def ping(self) -> str:
         st, data = self.retrying(CMD_PING)
-        return data.decode("utf-8", "replace")
+        text = data.decode("utf-8", "replace")
+        self.warn_version(text)
+        return text
+
+    _version_warned = False
+
+    def warn_version(self, text: str) -> None:
+        """one warning when the plugin's major.minor differs from this tool's (the protocol may differ)"""
+        m = re.search(r"PSP Debug Bridge (\d+)\.(\d+)", text)
+        if not m or Psp._version_warned:
+            return
+        if (m.group(1), m.group(2)) != tuple(PC_VERSION.split(".")[:2]):
+            Psp._version_warned = True
+            print(f"warning: the plugin on the PSP is {text.split()[3]}, this tool is {PC_VERSION}; "
+                  "copy the matching pc/pspdb.py and SEPLUGINS/pspdb/ from the same release",
+                  file=sys.stderr)
 
     def frame(self, half: bool = False, retry: bool = True) -> tuple[bytes, int, int]:
         """(rgb, w, h) of the PSP screen; half = 240 x 136"""
@@ -814,6 +832,8 @@ class Psp:
                 raise PspError("the PSP is busy with a command from the other link (USB or Wi-Fi); try again")
             if st == ERR_STORAGE:
                 raise StorageMode("the Memory Stick is the PC's now (USB storage mode): `pspdb usb back` first")
+            if st == ERR_PROTECTED:
+                raise PspError("refused: pspdb does not write to the PSP's own flash (flash0: flash1: ...)")
             if st != PUT_ACK:
                 return st                       # refused: no data goes
             sent = acked = 0
@@ -1350,6 +1370,11 @@ def run_script(p: "Psp", path: Path, ms: int) -> None:
 
 def command(p: "Psp", cmd: str, args: list[str], ms: int) -> int:
     """Run one command; 2 = unknown command. Errors raise PspError."""
+    if cmd in ("shot", "put", "get", "rm", "run", "load", "view", "press", "info", "ls", "mkdir") and not Psp._version_warned:
+        try:
+            p.ping()            # one cheap round trip: warns when plugin and tool are from different releases
+        except (PspError, OSError):
+            pass
     if cmd == "ping":
         print(p.ping())
     elif cmd == "shot":

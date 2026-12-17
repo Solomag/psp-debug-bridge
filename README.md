@@ -63,7 +63,7 @@ The other way round works too. If the plugin brought its own Wi-Fi up first and 
 ## Install
 
 1. Get `pspdb-<version>.zip` from [Releases](../../releases), or build it yourself (see below).
-2. Copy the `SEPLUGINS/pspdb/` folder to `ms0:/SEPLUGINS/pspdb/` on the Memory Stick.
+2. The zip holds the plugin (`SEPLUGINS/pspdb/`) and the PC tool (`pc/`). Copy the `SEPLUGINS/pspdb/` folder to `ms0:/SEPLUGINS/pspdb/` on the Memory Stick.
 3. Add these lines to `ms0:/SEPLUGINS/PLUGINS.TXT`:
    ```
    vsh, ms0:/SEPLUGINS/pspdb/pspdb.prx, on
@@ -124,7 +124,7 @@ Speeds on a PSP-3000 (Windows 10, USB 2.0): `get` about 6–7 MB/s; `put` about 
 
 ## PC tool
 
-The PC tool needs Python 3.10 or newer. Wi-Fi needs only the standard library (Tk for `pspdb view`); USB needs pyusb and libusb-package.
+The release zip has it in `pc/` (the same folder is in the repository); keep `pc/pspdb.py` and the plugin from the same release (the tool warns when their versions differ). It needs Python 3.10 or newer. Wi-Fi needs only the standard library (Tk for `pspdb view`); USB needs pyusb and libusb-package.
 
 ```
 python pc/pspdb.py ping                         # USB if the cable is in, else Wi-Fi
@@ -206,9 +206,23 @@ GitHub Actions (`.github/workflows/build.yml`) builds the same way in the `pspde
 
 On Windows, build from WSL. `tools/testprx` is a small test module for `pspdb load`.
 
+## Status: beta
+
+Tested on one PSP-3000 (6.61, ARK 5.3.0 + cIPL) with Windows 10. Everything else is reports-welcome:
+
+| | Tested | Not tested |
+|---|---|---|
+| PSP | PSP-3000 | PSP-1000, 2000, Street, Go; PS Vita (Adrenaline) |
+| Firmware / CFW | 6.61, ARK 5.3.0 | other ARK versions, PRO, ME, 6.60 |
+| PC | Windows 10 (USB, Wi-Fi, PSPLink) | Windows 11, Linux, macOS (by code only) |
+| Battery | one replacement battery | the stock battery |
+
+Please open an issue with the output of `pspdb info`, the PSP model, the firmware/CFW and what you did. Support is on a best-effort basis by one author with one PSP. See [SECURITY.md](SECURITY.md) before using it on a network that is not yours. Not affiliated with or endorsed by Sony; use at your own risk.
+
 ## Known limits
 
 - One PC client per link.
+- No login: anyone on the PSP's Wi-Fi network or cable can use it (see [SECURITY.md](SECURITY.md)). `put`, `rm` and `mkdir` refuse the PSP's own flash (`flash0:`, `flash1:`, ...).
 - Over USB in a game, Wi-Fi stays off for that run (with `usb_skips_wifi=1`); unplugging does not bring it up.
 - `pspdb usb storage` works in the XMB only.
 - With PSPLink, HOME does not leave it (leave with `pspdb exit` or pspsh's `exit`), and on Windows a restarted usbhostfs_pc needs a cable replug (see With PSPLink).
@@ -236,5 +250,5 @@ The code was written by AI (Claude) under the author's direction and tested on a
 
 ## License
 
-GPL-3.0. See [LICENSE](LICENSE). `plugin/kernel/usb.c` and `usb.h` are adapted from psp-usb-capture, Copyright (c) 2026 AfinaLoves, under the MIT license; its notice is kept in those files. `plugin/kernel/crash_asm.S` is adapted from PSPLink (psplinkusb), Copyright (c) 2005-2007 James F and others, under the BSD-3-Clause license; its notice and license text are kept in that file.
+GPL-3.0. See [LICENSE](LICENSE); the MIT and BSD-3-Clause texts of the third-party parts are in [THIRD-PARTY-NOTICES.txt](THIRD-PARTY-NOTICES.txt). `plugin/kernel/usb.c` and `usb.h` are adapted from psp-usb-capture, Copyright (c) 2026 AfinaLoves, under the MIT license; its notice is kept in those files. `plugin/kernel/crash_asm.S` is adapted from PSPLink (psplinkusb), Copyright (c) 2005-2007 James F and others, under the BSD-3-Clause license; its notice and license text are kept in that file.
 

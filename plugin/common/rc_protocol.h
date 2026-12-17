@@ -13,7 +13,7 @@
 #ifndef RC_PROTOCOL_H
 #define RC_PROTOCOL_H
 
-#define RC_VERSION      "2.4.2"
+#define RC_VERSION      "2.4.3"
 #define RC_PRODUCT      "PSP Debug Bridge"
 
 /* rcNetLoad: the program loaded network modules while we were loading them; still loading after 10 s
@@ -73,6 +73,8 @@ enum {
 /* a command refused: another link (USB or Wi-Fi) runs one; storage mode is on */
 #define RC_ERR_BUSY         (-20)
 #define RC_ERR_STORAGE      (-21)
+/* a write to the PSP's own flash (flash0: flash1: ...) refused: no setting turns this off */
+#define RC_ERR_PROTECTED    (-22)
 
 /*
  * USB: vendor-specific interface 0, bulk IN 0x81, bulk OUT 0x02. The PC needs

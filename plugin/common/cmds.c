@@ -72,6 +72,22 @@ static int cmd_shot(const rc_req *q)
     return ok ? 0 : -1;
 }
 
+/* put, copy, delete and mkdir never touch the PSP's own flash (flash0: flash1: ...): a wrong
+ * write there can brick the PSP. Case-insensitive, also "flashN:" with a name before it. */
+static int flash_path(const char *p)
+{
+    static const char pre[] = "flash";
+    const char *q = p;
+    while (*q == ' ' || *q == '/') q++;
+    int i = 0;
+    for (; pre[i]; i++) {
+        char c = q[i];
+        if (c >= 'A' && c <= 'Z') c += 32;
+        if (c != pre[i]) return 0;
+    }
+    return 1;
+}
+
 /* path of a.length bytes follows the request */
 static int recv_path(const rc_req *q, char *path, int max)
 {
@@ -115,7 +131,7 @@ static int cmd_putfile(const rc_req *q)
     unsigned int win = q->c, got = 0, left = q->b;
     int fill = 0, written = 0;
     if (recv_path(q, path, sizeof(path)) < 0) return -1;
-    SceUID fd = sceIoOpen(path, PSP_O_WRONLY | PSP_O_CREAT | PSP_O_TRUNC, 0777);
+    SceUID fd = flash_path(path) ? (SceUID)RC_ERR_PROTECTED : sceIoOpen(path, PSP_O_WRONLY | PSP_O_CREAT | PSP_O_TRUNC, 0777);
     if (win) {
         if (fd < 0) return send_resp(fd, 0);    /* refused: no data comes */
         if (put_ack(0) < 0) { sceIoClose(fd); return -1; }
@@ -152,6 +168,7 @@ static int cmd_copy(const rc_req *q)
     if (recv_path(q, src, sizeof(src)) < 0) return -1;
     q2.a = q->b;
     if (recv_path(&q2, dst, sizeof(dst)) < 0) return -1;
+    if (flash_path(dst)) return send_resp(RC_ERR_PROTECTED, 0);
     SceUID in = sceIoOpen(src, PSP_O_RDONLY, 0);
     if (in < 0) return send_resp(in, 0);
     SceUID out = sceIoOpen(dst, PSP_O_WRONLY | PSP_O_CREAT | PSP_O_TRUNC, 0777);
@@ -174,6 +191,7 @@ static int cmd_delete(const rc_req *q)
 {
     char path[CMD_PATH_MAX];
     if (recv_path(q, path, sizeof(path)) < 0) return -1;
+    if (flash_path(path)) return send_resp(RC_ERR_PROTECTED, 0);
     int r = sceIoRemove(path);
     if (r < 0) {
         int r2 = sceIoRmdir(path);
@@ -210,6 +228,7 @@ static int cmd_mkdir(const rc_req *q)
 {
     char path[CMD_PATH_MAX];
     if (recv_path(q, path, sizeof(path)) < 0) return -1;
+    if (flash_path(path)) return send_resp(RC_ERR_PROTECTED, 0);
     int r = sceIoMkdir(path, 0777);
     if (r == (int)0x80010011) r = 0;   /* already exists */
     return send_resp(r, 0);

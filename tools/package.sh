@@ -1,12 +1,15 @@
 #!/usr/bin/env bash
 # The release zip from what ./build.sh made: dist/pspdb-<version>.zip with
-# SEPLUGINS/pspdb/ (both PRX and the ini), README.md, README.ru.md and LICENSE.
+# SEPLUGINS/pspdb/ (both PRX and the ini), pc/ (the PC tool), README.md, README.ru.md,
+# SECURITY.md, LICENSE and THIRD-PARTY-NOTICES.txt.
 #   ./build.sh && tools/package.sh
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT"
 VER="$(sed -n 's/^#define RC_VERSION *"\([^"]*\)".*/\1/p' plugin/common/rc_protocol.h)"
 [ -n "$VER" ] || { echo "no RC_VERSION in plugin/common/rc_protocol.h" >&2; exit 1; }
+PCVER="$(sed -n 's/^PC_VERSION *= *"\([^"]*\)".*/\1/p' pc/pspdb.py)"
+[ "$PCVER" = "$VER" ] || { echo "pc/pspdb.py PC_VERSION ($PCVER) differs from RC_VERSION ($VER)" >&2; exit 1; }
 FILES=(SEPLUGINS/pspdb/pspdb.prx SEPLUGINS/pspdb/pspdb_net.prx SEPLUGINS/pspdb/pspdb.ini)
 for f in "${FILES[@]}"; do
     [ -f "dist/$f" ] || { echo "dist/$f is missing: run ./build.sh first" >&2; exit 1; }
@@ -15,13 +18,16 @@ STAGE="$(mktemp -d)"
 trap 'rm -rf "$STAGE"' EXIT
 mkdir -p "$STAGE/SEPLUGINS/pspdb"
 cp "${FILES[@]/#/dist/}" "$STAGE/SEPLUGINS/pspdb/"
-cp README.md README.ru.md LICENSE "$STAGE/"
+cp README.md README.ru.md SECURITY.md LICENSE THIRD-PARTY-NOTICES.txt "$STAGE/"
+mkdir -p "$STAGE/pc"
+cp pc/pspdb.py pc/pspdb pc/pspdb.cmd "$STAGE/pc/"
+printf 'pyusb\nlibusb-package\n' > "$STAGE/pc/requirements.txt"
 ZIP="$ROOT/dist/pspdb-$VER.zip"
 rm -f "$ZIP"
 cd "$STAGE"
 if command -v zip >/dev/null; then
-    zip -q -X -r "$ZIP" SEPLUGINS README.md README.ru.md LICENSE
+    zip -q -X -r "$ZIP" SEPLUGINS pc README.md README.ru.md SECURITY.md LICENSE THIRD-PARTY-NOTICES.txt
 else
-    python3 -m zipfile -c "$ZIP" SEPLUGINS README.md README.ru.md LICENSE
+    python3 -m zipfile -c "$ZIP" SEPLUGINS pc README.md README.ru.md SECURITY.md LICENSE THIRD-PARTY-NOTICES.txt
 fi
 echo "$ZIP"

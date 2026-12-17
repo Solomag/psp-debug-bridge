@@ -67,8 +67,8 @@ The other way round works too. If the plugin brought its own Wi-Fi up first and 
 ## Install
 
 1. Get `pspdb-<version>.zip` from [Releases](../../releases), or build it yourself (see below).
-2. The zip holds the plugin (`SEPLUGINS/pspdb/`), a setup program (`PSP/GAME/pspdb_setup/`) and the PC tool (`pc/`). Copy `SEPLUGINS/` and `PSP/` from the zip into the root of the Memory Stick (the PC tool stays on the PC).
-3. Switch the plugin on. Easiest: on the PSP open Game → Memory Stick → *PSP Debug Bridge setup* and press X. It adds the three lines below to `ms0:/SEPLUGINS/PLUGINS.TXT` (or switches them on), switches an old RemoteControl 1.x off, and keeps a copy of the old file as `PLUGINS.TXT.pspdb-backup`; triangle switches the plugin off again. (With a category plugin such as `category_lite`, move the `pspdb_setup` folder into one of your `CAT_…` folders, or it will not show up in the list.) Or add the lines by hand to `ms0:/SEPLUGINS/PLUGINS.TXT`:
+2. Easiest: put `PSP/GAME/pspdb_setup/EBOOT.PBP` from the zip into `ms0:/PSP/GAME/pspdb_setup/` on the Memory Stick. That one file carries the whole plugin. (The zip also holds the plugin as plain files in `SEPLUGINS/pspdb/`, for installing by hand, and the PC tool in `pc/`, which stays on the PC.)
+3. On the PSP open Game → Memory Stick → *PSP Debug Bridge setup* and press X. It writes the plugin to `ms0:/SEPLUGINS/pspdb/` (an existing `pspdb.ini` with your settings is kept) and adds the three lines below to `ms0:/SEPLUGINS/PLUGINS.TXT` (or switches them on), switches an old RemoteControl 1.x off, and keeps a copy of the old file as `PLUGINS.TXT.pspdb-backup`. Pressing X again with a newer setup program updates the plugin; triangle switches the plugin off. (With a category plugin such as `category_lite`, put the `pspdb_setup` folder into one of your `CAT_…` folders, or it will not show up in the list.) Or add the lines by hand to `ms0:/SEPLUGINS/PLUGINS.TXT`:
    ```
    vsh, ms0:/SEPLUGINS/pspdb/pspdb.prx, on
    umd, ms0:/SEPLUGINS/pspdb/pspdb.prx, on

@@ -1,7 +1,7 @@
 /*
- * PSP Debug Bridge setup: a small EBOOT that switches the plugin on in ms0:/SEPLUGINS/PLUGINS.TXT
- * (the three lines for vsh, umd and homebrew), or off again. The plugin files themselves come
- * from the zip: unpack it into the root of the Memory Stick, then run this once.
+ * PSP Debug Bridge setup: one EBOOT that carries the plugin. X writes the plugin files to
+ * ms0:/SEPLUGINS/pspdb/ (the settings file only if there is none) and switches the plugin on in
+ * ms0:/SEPLUGINS/PLUGINS.TXT (the three lines for vsh, umd and homebrew); triangle switches it off.
  * X: install / switch on   TRIANGLE: switch off   O: quit.
  * The first change keeps a copy as PLUGINS.TXT.pspdb-backup. Restart the PSP afterwards.
  */
@@ -17,6 +17,10 @@
 PSP_MODULE_INFO("pspdb_setup", 0, 1, 0);
 PSP_MAIN_THREAD_ATTR(PSP_THREAD_ATTR_USER);
 
+extern const unsigned char pl_prx[], pl_net[], pl_ini[];
+extern const unsigned int pl_prx_len, pl_net_len, pl_ini_len;
+
+#define DIR     "ms0:/SEPLUGINS/pspdb"
 #define PLUGINS "ms0:/SEPLUGINS/PLUGINS.TXT"
 #define BACKUP  "ms0:/SEPLUGINS/PLUGINS.TXT.pspdb-backup"
 #define MAXF    16384
@@ -50,6 +54,47 @@ static int write_all(const char *path, const char *d, int n)
     return w == n ? 0 : -1;
 }
 
+/* 1: the file is there and equals d, 0: it differs, -1: missing */
+static int same_file(const char *path, const unsigned char *d, unsigned n)
+{
+    SceUID fd = sceIoOpen(path, PSP_O_RDONLY, 0);
+    if (fd < 0) return -1;
+    static unsigned char buf[4096];
+    unsigned off = 0;
+    int ok = 1;
+    for (;;) {
+        int r = sceIoRead(fd, buf, sizeof(buf));
+        if (r < 0) { ok = 0; break; }
+        if (r == 0) break;
+        if (off + (unsigned)r > n || memcmp(buf, d + off, r)) { ok = 0; break; }
+        off += r;
+    }
+    sceIoClose(fd);
+    return ok && off == n;
+}
+
+static int put_file(const char *path, const unsigned char *d, unsigned n)
+{
+    if (same_file(path, d, n) == 1) return 0;
+    if (write_all(path, (const char *)d, (int)n) < 0 || same_file(path, d, n) != 1) {
+        pspDebugScreenPrintf("Cannot write %s\n", path);
+        return -1;
+    }
+    return 0;
+}
+
+/* the plugin files from this program onto the card; the settings file only when there is none */
+static int install_files(void)
+{
+    sceIoMkdir("ms0:/SEPLUGINS", 0777);
+    sceIoMkdir(DIR, 0777);
+    if (put_file(DIR "/pspdb.prx", pl_prx, pl_prx_len) < 0) return -1;
+    if (put_file(DIR "/pspdb_net.prx", pl_net, pl_net_len) < 0) return -1;
+    if (!exists(DIR "/pspdb.ini") && put_file(DIR "/pspdb.ini", pl_ini, pl_ini_len) < 0) return -1;
+    pspDebugScreenPrintf("Plugin files written to ms0:/SEPLUGINS/pspdb/\n");
+    return 0;
+}
+
 static void status(const char *title)
 {
     pspDebugScreenClear();
@@ -59,6 +104,7 @@ static void status(const char *title)
 
 static int do_edit(int mode)
 {
+    if (mode == PE_INSTALL && install_files() < 0) return -1;   /* files first: a failure leaves PLUGINS.TXT alone */
     int n = read_all(PLUGINS);
     if (n < 0) { pspDebugScreenPrintf("PLUGINS.TXT is unreadable or over %d bytes: not touched.\n", MAXF); return -1; }
     pe_report r;
@@ -109,16 +155,16 @@ int main(void)
     sceCtrlSetSamplingCycle(0);
     sceCtrlSetSamplingMode(PSP_CTRL_MODE_ANALOG);
 
-    int have = exists("ms0:/SEPLUGINS/pspdb/pspdb.prx") && exists("ms0:/SEPLUGINS/pspdb/pspdb_net.prx");
     for (;;) {
-        status(have ? "Plugin files found in ms0:/SEPLUGINS/pspdb/."
-                    : "The plugin files are not in ms0:/SEPLUGINS/pspdb/ yet.\nUnpack the zip into the root of the Memory Stick first\n(it holds SEPLUGINS/pspdb/ and this program).");
+        int f1 = same_file(DIR "/pspdb.prx", pl_prx, pl_prx_len), f2 = same_file(DIR "/pspdb_net.prx", pl_net, pl_net_len);
+        status(f1 == 1 && f2 == 1 ? "Plugin files on the card: up to date."
+               : f1 < 0 || f2 < 0 ? "Plugin files on the card: missing (X puts them there)."
+                                   : "Plugin files on the card: another version (X replaces them).");
         int n = read_all(PLUGINS);
         pe_report r;
         if (n >= 0 && pe_edit(g_in, n, g_out, sizeof(g_out), PE_DISABLE, &r) >= 0)
             pspDebugScreenPrintf("PLUGINS.TXT: pspdb lines found: %d, on: %d\n\n", r.found, r.was_on);
-        pspDebugScreenPrintf("X        switch the plugin on (vsh, umd, homebrew)\nTRIANGLE switch it off\nO        quit\n\n");
-        if (!have) pspDebugScreenPrintf("(switching on is blocked until the files are there)\n\n");
+        pspDebugScreenPrintf("X        install the plugin and switch it on\nTRIANGLE switch it off\nO        quit\n\n");
 
         SceCtrlData pad;
         unsigned prev = 0xFFFFFFFF;
@@ -136,7 +182,6 @@ int main(void)
             sceDisplayWaitVblankStart();
         }
         if (choice == 3) break;
-        if (choice == 1 && !have) continue;
         status(choice == 1 ? "Switching the plugin on..." : "Switching the plugin off...");
         int rc = do_edit(choice == 1 ? PE_INSTALL : PE_DISABLE);
         pspDebugScreenPrintf("\nPress O to quit, X to go back.\n");

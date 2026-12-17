@@ -26,3 +26,4 @@ tools/installer/*.o
 tools/installer/*.elf
 tools/installer/*.SFO
 tools/installer/EBOOT.PBP
+tools/installer/payload.c

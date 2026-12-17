@@ -2,6 +2,9 @@
 
 Full release notes are on the [Releases](../../releases) page. Updating: copy `SEPLUGINS/pspdb/` over the old one and reboot the PSP; take `pc/` from the same release.
 
+## 2.6.0
+- The setup program now carries the plugin itself: one `EBOOT.PBP` is the whole install. X writes `pspdb.prx` and `pspdb_net.prx` to `ms0:/SEPLUGINS/pspdb/` (keeps an existing `pspdb.ini`), verifies them, then switches the plugin on in `PLUGINS.TXT`. A newer setup program updates the plugin.
+
 ## 2.5.1
 - Fix: the setup program showed a black screen on PSP-3000 / ARK 6.61 (it now sets the frame buffer itself). The debug link's `shot` can now capture it too.
 

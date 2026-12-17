@@ -204,12 +204,17 @@ static int rx_fill(int ms)
             if (r > 0) { s_rx_len = r; s_rx_pos = 0; return 1; }
             if (pl_channel() < 0) return -1;
             /*
-             * -1 is both "nothing in 100 ms" and "PSPLink's USB driver stopped" (its
-             * event flag is deleted: the PC left, or the program exits). Back at once:
-             * stopped. Looping on that kept this thread busy and froze PSPLink's exit;
-             * psplink_round waits for the link with pauses. (0: an empty wake, nothing yet)
+             * PSPLink's USB driver stopped (its event flag is deleted: the PC left,
+             * or the program exits): give the link up. Looping on that kept this
+             * thread busy and froze PSPLink's exit; psplink_round waits for the link
+             * with pauses. (0: an empty wake, nothing yet)
+             * A PSPLink with pspdev/psplinkusb#85 returns the wait's error, so
+             * WAIT_TIMEOUT is "nothing in 100 ms" and any other error is stopped.
+             * Older ones return -1 for both: then only the time tells them apart,
+             * as a stopped driver answers at once.
              */
-            if (r < 0 && sceKernelGetSystemTimeLow() - t0 < 50 * 1000) {
+            if (r == (int)SCE_KERNEL_ERROR_WAIT_TIMEOUT) r = 0;
+            if (r < 0 && (r != -1 || sceKernelGetSystemTimeLow() - t0 < 50 * 1000)) {
                 sceKernelDelayThread(100 * 1000);
                 return -1;
             }

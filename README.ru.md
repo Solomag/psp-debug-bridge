@@ -10,6 +10,10 @@
 
 До версии 1.6 проект назывался RemoteControl. Как обновиться — в разделе [Обновление с RemoteControl 1.x](#обновление-с-remotecontrol-1x).
 
+![pspdb shot: XMB на PSP, снимок с ПК](docs/xmb-shot.png)
+
+История версий — [CHANGELOG.md](CHANGELOG.md).
+
 ## Что умеет
 
 | adb | pspdb |

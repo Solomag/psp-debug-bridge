@@ -10,6 +10,10 @@ Tested on a PSP-3000 running 6.61 with ARK-5 (5.3.0) and cIPL, in the XMB, in UM
 
 Up to version 1.6 this project was called RemoteControl. To update from it, see [Updating from RemoteControl 1.x](#updating-from-remotecontrol-1x).
 
+![pspdb shot: the PSP's XMB, taken from the PC](docs/xmb-shot.png)
+
+Version history: [CHANGELOG.md](CHANGELOG.md).
+
 ## What it does
 
 | adb | pspdb |

@@ -1,0 +1,35 @@
+# Changelog
+
+Full release notes are on the [Releases](../../releases) page. Updating: copy `SEPLUGINS/pspdb/` over the old one and reboot the PSP; take `pc/` from the same release.
+
+## 2.4.3
+- The PC tool (`pc/`) is in the release zip. `SECURITY.md`, `THIRD-PARTY-NOTICES.txt`, a "Status: beta" section.
+- `put`, `copy`, `rm`, `mkdir` refuse the PSP's own flash and raw devices (`flash0:`, `lflash`, `ipl:`, ...).
+- The PC tool warns when its version and the plugin's differ.
+
+## 2.4.2
+- PSPLink with the fix from pspdev/psplinkusb#85 is recognised by its error code; older PSPLink as before.
+
+## 2.4.1
+- `usb_charge` removed: the PSP charges from USB by itself at about 70 % or lower.
+
+## 2.4
+- `pspdb info`: `battery_full_mah`, `battery_remain_mah` (the battery controller's figures).
+
+## 2.3.1
+- Games that leave too little memory (God of War: Ghost of Sparta): no half-started Wi-Fi, `net=no_memory`; USB and buttons still work.
+
+## 2.3
+- Works next to PSPLink over one USB cable (pspdb uses PSPLink's channel 7 through usbhostfs_pc, TCP 10007).
+
+## 2.2
+- The XMB's "USB Connection" no longer takes the USB port for good with "USB Auto Connect" on; `usb=` field in `ping`/`info`.
+
+## 2.1
+- Crash log (`pspdb crash`). Faster USB transfers (get 8-9 MB/s, put 6.5-7 MB/s). Release zip built by GitHub Actions.
+
+## 2.0
+- RemoteControl became PSP Debug Bridge (`pspdb`): USB link as well as Wi-Fi, `usb storage` switch, own USB driver.
+
+## RemoteControl 1.x
+- 1.6 share the network with programs that start Wi-Fi themselves (ARK's FTP); 1.5 `fps`, `script`; 1.4 `ps`, `view`, `load`; 1.3 `screen`, HOME menu; 1.2 `reboot`, `run`, `info`; 1.1 homebrew, `ls`, `rm`; 1.0 screenshot, buttons, files over Wi-Fi.

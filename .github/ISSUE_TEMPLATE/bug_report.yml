@@ -1,0 +1,28 @@
+name: Bug report
+description: Something does not work
+body:
+  - type: textarea
+    id: info
+    attributes:
+      label: Output of `pspdb info`
+      description: Paste the whole output (the plugin must answer; if it does not, say so).
+      render: text
+    validations: {required: true}
+  - type: input
+    id: psp
+    attributes:
+      label: PSP model, firmware and CFW
+      placeholder: "PSP-3000, 6.61, ARK 5.3.0"
+    validations: {required: true}
+  - type: input
+    id: pc
+    attributes:
+      label: PC system and link
+      placeholder: "Windows 10, USB through a hub / Wi-Fi / PSPLink"
+    validations: {required: true}
+  - type: textarea
+    id: what
+    attributes:
+      label: What you did and what happened
+      description: The command, the error text, and `pspdb log` (and `pspdb crash` after a crash).
+    validations: {required: true}

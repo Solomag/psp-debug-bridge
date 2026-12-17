@@ -20,4 +20,8 @@ if [ -z "${1:-}" ]; then
     mkdir -p "$OUT"
     cp "$ROOT/plugin/kernel/pspdb.prx" "$ROOT/plugin/net/pspdb_net.prx" "$ROOT/plugin/pspdb.ini" "$OUT/"
     ls -la "$OUT"
+    # the setup EBOOT (switches the plugin on in PLUGINS.TXT)
+    "$ROOT/tools/installer/build.sh"
+    mkdir -p "$ROOT/dist/PSP/GAME/pspdb_setup"
+    cp "$ROOT/tools/installer/EBOOT.PBP" "$ROOT/dist/PSP/GAME/pspdb_setup/EBOOT.PBP"
 fi

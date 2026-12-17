@@ -22,3 +22,7 @@ tools/netcycle/EBOOT.PBP
 # personal, never in git: project notes, scratch tools, donors, backups
 STATE.md
 local/
+tools/installer/*.o
+tools/installer/*.elf
+tools/installer/*.SFO
+tools/installer/EBOOT.PBP

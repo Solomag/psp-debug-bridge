@@ -2,6 +2,10 @@
 
 Full release notes are on the [Releases](../../releases) page. Updating: copy `SEPLUGINS/pspdb/` over the old one and reboot the PSP; take `pc/` from the same release.
 
+## 2.5.0
+- **Setup program** `PSP/GAME/pspdb_setup` in the zip: switches the plugin on in `PLUGINS.TXT` (X) or off (triangle), switches an old RemoteControl 1.x off, keeps a backup copy. No hand editing needed.
+- Plugin icon `ICON0.PNG` and the `.pspdx` file for the PSPDX catalog.
+
 ## 2.4.3
 - The PC tool (`pc/`) is in the release zip. `SECURITY.md`, `THIRD-PARTY-NOTICES.txt`, a "Status: beta" section.
 - `put`, `copy`, `rm`, `mkdir` refuse the PSP's own flash and raw devices (`flash0:`, `lflash`, `ipl:`, ...).

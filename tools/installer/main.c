@@ -73,11 +73,21 @@ static int same_file(const char *path, const unsigned char *d, unsigned n)
     return ok && off == n;
 }
 
+/* written under a temporary name and checked, then moved over the old file: a failure on the way
+ * leaves the old file (or nothing) in place, never a cut-off one */
 static int put_file(const char *path, const unsigned char *d, unsigned n)
 {
+    char tmp[64];
     if (same_file(path, d, n) == 1) return 0;
-    if (write_all(path, (const char *)d, (int)n) < 0 || same_file(path, d, n) != 1) {
+    snprintf(tmp, sizeof(tmp), "%s.new", path);
+    if (write_all(tmp, (const char *)d, (int)n) < 0 || same_file(tmp, d, n) != 1) {
+        sceIoRemove(tmp);
         pspDebugScreenPrintf("Cannot write %s\n", path);
+        return -1;
+    }
+    sceIoRemove(path);
+    if (sceIoRename(tmp, path) < 0) {
+        pspDebugScreenPrintf("Cannot move %s into place\n", path);
         return -1;
     }
     return 0;

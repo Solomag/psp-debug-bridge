@@ -6,7 +6,7 @@ Control a PSP from a PC over USB or Wi-Fi, roughly like `adb` for Android. You g
 
 It is made for setting up, testing and automating a PSP remotely, for example by a script or an AI agent. It is not meant for playing over the network.
 
-Tested on a PSP 2000/3000 running 6.61 with ARK-5 (5.3.0) and cIPL, in the XMB, in UMD/ISO games and in homebrew.
+Tested on a PSP-3000 running 6.61 with ARK-5 (5.3.0) and cIPL, in the XMB, in UMD/ISO games and in homebrew.
 
 Up to version 1.6 this project was called RemoteControl. To update from it, see [Updating from RemoteControl 1.x](#updating-from-remotecontrol-1x).
 
@@ -222,7 +222,7 @@ Please open an issue with the output of `pspdb info`, the PSP model, the firmwar
 ## Known limits
 
 - One PC client per link.
-- No login: anyone on the PSP's Wi-Fi network or cable can use it (see [SECURITY.md](SECURITY.md)). `put`, `rm` and `mkdir` refuse the PSP's own flash (`flash0:`, `flash1:`, ...).
+- No login: anyone on the PSP's Wi-Fi network or cable can use it (see [SECURITY.md](SECURITY.md)). `put`, `copy`, `rm` and `mkdir` refuse the PSP's own flash (`flash0:`, `flash1:`, ...).
 - Over USB in a game, Wi-Fi stays off for that run (with `usb_skips_wifi=1`); unplugging does not bring it up.
 - `pspdb usb storage` works in the XMB only.
 - With PSPLink, HOME does not leave it (leave with `pspdb exit` or pspsh's `exit`), and on Windows a restarted usbhostfs_pc needs a cable replug (see With PSPLink).
@@ -230,7 +230,7 @@ Please open an issue with the output of `pspdb info`, the PSP model, the firmwar
 - With "USB Auto Connect" on, every cable plug in the XMB opens the XMB's "USB Connection" first; the debug link comes back once the cable is pulled and plugged in again, or once that screen is left.
 - A large file sent over Wi-Fi while a game runs is slow: the game leaves little network memory.
 - ARK does not open its VSH menu with SELECT alone while the PSP keeps Wi-Fi through DHCP; that is ARK's own check. Press **L+R+SELECT**, or set a static IP in the PSP's Wi-Fi profile.
-- Only tested on PSP-2000/3000 with ARK-5. PS Vita (Adrenaline) and PSP Go are untested.
+- Only tested on a PSP-3000 with ARK-5. PS Vita (Adrenaline) and PSP Go are untested.
 
 ## Similar projects
 

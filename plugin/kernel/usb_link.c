@@ -20,7 +20,6 @@
 #include <pspiofilemgr.h>
 #include <pspmodulemgr.h>
 #include <systemctrl.h>
-#include <pspreg.h>
 #include <string.h>
 
 #include "rc_protocol.h"

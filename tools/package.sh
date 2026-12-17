@@ -18,6 +18,7 @@ STAGE="$(mktemp -d)"
 trap 'rm -rf "$STAGE"' EXIT
 mkdir -p "$STAGE/SEPLUGINS/pspdb"
 cp "${FILES[@]/#/dist/}" "$STAGE/SEPLUGINS/pspdb/"
+cp plugin/ICON0.PNG "$STAGE/SEPLUGINS/pspdb/ICON0.PNG"
 cp README.md README.ru.md SECURITY.md LICENSE THIRD-PARTY-NOTICES.txt "$STAGE/"
 mkdir -p "$STAGE/pc"
 cp pc/pspdb.py pc/pspdb pc/pspdb.cmd "$STAGE/pc/"

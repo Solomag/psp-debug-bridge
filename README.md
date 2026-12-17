@@ -68,7 +68,7 @@ The other way round works too. If the plugin brought its own Wi-Fi up first and 
 
 1. Get `pspdb-<version>.zip` from [Releases](../../releases), or build it yourself (see below).
 2. The zip holds the plugin (`SEPLUGINS/pspdb/`), a setup program (`PSP/GAME/pspdb_setup/`) and the PC tool (`pc/`). Copy `SEPLUGINS/` and `PSP/` from the zip into the root of the Memory Stick (the PC tool stays on the PC).
-3. Switch the plugin on. Easiest: on the PSP open Game → Memory Stick → *PSP Debug Bridge setup* and press X. It adds the three lines below to `ms0:/SEPLUGINS/PLUGINS.TXT` (or switches them on), switches an old RemoteControl 1.x off, and keeps a copy of the old file as `PLUGINS.TXT.pspdb-backup`; triangle switches the plugin off again. Or add the lines by hand to `ms0:/SEPLUGINS/PLUGINS.TXT`:
+3. Switch the plugin on. Easiest: on the PSP open Game → Memory Stick → *PSP Debug Bridge setup* and press X. It adds the three lines below to `ms0:/SEPLUGINS/PLUGINS.TXT` (or switches them on), switches an old RemoteControl 1.x off, and keeps a copy of the old file as `PLUGINS.TXT.pspdb-backup`; triangle switches the plugin off again. (With a category plugin such as `category_lite`, move the `pspdb_setup` folder into one of your `CAT_…` folders, or it will not show up in the list.) Or add the lines by hand to `ms0:/SEPLUGINS/PLUGINS.TXT`:
    ```
    vsh, ms0:/SEPLUGINS/pspdb/pspdb.prx, on
    umd, ms0:/SEPLUGINS/pspdb/pspdb.prx, on

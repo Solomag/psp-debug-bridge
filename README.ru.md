@@ -68,7 +68,7 @@
 
 1. Скачай `pspdb-<версия>.zip` из [Releases](../../releases) или собери сам (см. ниже).
 2. В zip лежат плагин (`SEPLUGINS/pspdb/`), программа настройки (`PSP/GAME/pspdb_setup/`) и утилита для ПК (`pc/`). Скопируй `SEPLUGINS/` и `PSP/` из zip в корень карты памяти (утилита `pc/` остаётся на ПК).
-3. Включи плагин. Проще всего: на PSP открой Игра → Карта памяти → *PSP Debug Bridge setup* и нажми X. Программа добавит три строки ниже в `ms0:/SEPLUGINS/PLUGINS.TXT` (или включит их), выключит старый RemoteControl 1.x и сохранит копию прежнего файла как `PLUGINS.TXT.pspdb-backup`; треугольник снова выключает плагин. Либо добавь строки вручную в `ms0:/SEPLUGINS/PLUGINS.TXT`:
+3. Включи плагин. Проще всего: на PSP открой Игра → Карта памяти → *PSP Debug Bridge setup* и нажми X. Программа добавит три строки ниже в `ms0:/SEPLUGINS/PLUGINS.TXT` (или включит их), выключит старый RemoteControl 1.x и сохранит копию прежнего файла как `PLUGINS.TXT.pspdb-backup`; треугольник снова выключает плагин. (Если стоит плагин категорий вроде `category_lite`, перенеси папку `pspdb_setup` в одну из своих папок `CAT_…`, иначе программа не появится в списке.) Либо добавь строки вручную в `ms0:/SEPLUGINS/PLUGINS.TXT`:
    ```
    vsh, ms0:/SEPLUGINS/pspdb/pspdb.prx, on
    umd, ms0:/SEPLUGINS/pspdb/pspdb.prx, on

@@ -297,20 +297,31 @@ static void mem_snapshot(void)
         int ntype = s_ntype;
         uid_walk(1);
         s_ntype = ntype;
+        for (i = n = 0; i < s_nblk; i++)
+            if (block_head(s_blk[i]))
+                s_blk[n++] = s_blk[i];
+        s_nblk = n;
     }
-    for (i = n = 0; i < s_nblk; i++)
-        if (block_head(s_blk[i]))
-            s_blk[n++] = s_blk[i];
-    s_nblk = n;
 }
 
-static u32 part_end(SceUID pid, u32 addr)
+/*
+ * The partition number an address is in. sceKernelQueryMemoryInfo gives the
+ * partition's UID instead. Some partitions share a range (1, 3 and 12; 2 and 6):
+ * the lowest number wins. Sets *end to the partition's end.
+ */
+static int part_of(u32 addr, u32 *end)
 {
     int i;
-    for (i = 0; i < s_npart; i++)
-        if (s_part[i].pid == pid)
-            return s_part[i].start + s_part[i].size;
-    return addr + 0x100;
+    u32 a = addr & 0x1FFFFFFF;
+    for (i = 0; i < s_npart; i++) {
+        u32 s = s_part[i].start & 0x1FFFFFFF;
+        if (a >= s && a - s < s_part[i].size) {
+            *end = addr + (s + s_part[i].size - a);
+            return s_part[i].pid;
+        }
+    }
+    *end = addr + 0x100;
+    return 0;
 }
 
 int rcMemItem(int idx, char *out, int max)
@@ -343,15 +354,22 @@ int rcMemItem(int idx, char *out, int max)
     }
     idx -= s_ntype;
     if (idx < s_nblk) {
-        SceUID uid = s_blk[idx], pid = 0, b = 0;
-        u32 addr = 0, size = 0, attr = 0, ext = 0;
+        SceUID uid = s_blk[idx];
+        int pid;
+        u32 addr = 0, size = 0, attr = 0, ext, end;
         char name[33];
         if (!block_info(uid, &addr, &size, &attr, name, sizeof(name))) {
-            n = mformat(line, sizeof(line), "B|%x|0|0|0|0|0|(gone)\n", uid);
+            /* a block sysmem won't describe: the raw answers, to see why */
+            BlockInfo bi;
+            memset(&bi, 0, sizeof(bi));
+            bi.size = sizeof(bi);
+            int q = sceKernelQueryMemoryBlockInfo(uid, &bi);
+            n = mformat(line, sizeof(line), "E|block|uid %x: QueryMemoryBlockInfo %x addr %x, GetBlockHeadAddr %x\n",
+                        uid, q, bi.addr, sceKernelGetBlockHeadAddr(uid));
             goto put;
         }
-        if (sceKernelQueryMemoryInfo(addr, &pid, &b) >= 0)
-            ext = block_extent(uid, addr, part_end(pid, addr));
+        pid = part_of(addr, &end);
+        ext = block_extent(uid, addr, end);
         n = mformat(line, sizeof(line), "B|%x|%x|%x|%x|%x|%x|%s\n", uid, pid, addr, size, attr, ext, name);
         goto put;
     }

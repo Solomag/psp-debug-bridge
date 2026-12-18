@@ -739,7 +739,7 @@ class Psp:
         st, data = self.request(CMD_MEM)
         if st < 0:
             raise PspError(f"mem failed: {st}" + (" (plugin older than 2.7?)" if st == -1 else ""))
-        out: dict = {"partitions": [], "types": [], "blocks": [], "errors": []}
+        out: dict = {"partitions": [], "types": [], "blocks": [], "gaps": [], "errors": []}
         for line in data.decode("utf-8", "replace").splitlines():
             f = line.split("|")
             if f[0] == "P" and len(f) == 7:
@@ -752,6 +752,10 @@ class Psp:
                 uid, pid, addr, size, attr, ext = (int(x, 16) for x in f[1:7])
                 out["blocks"].append({"uid": uid, "pid": pid, "addr": addr, "size": size, "attr": attr,
                                       "extent": ext, "name": "|".join(f[7:])})
+            elif f[0] == "G" and len(f) == 6:
+                pid, start, end, ret, uid = (int(x, 16) for x in f[1:])
+                out["gaps"].append({"pid": pid, "start": start, "end": end,
+                                    "ret": ret - (1 << 32) if ret & 0x80000000 else ret, "uid": uid})
             elif f[0] == "E":
                 out["errors"].append(line)
         return out
@@ -1190,19 +1194,49 @@ def mem_text(m: dict, everything: bool) -> list[str]:
         out.append(f"partition {p['pid']}: {p['start']:08X}-{p['start'] + p['size']:08X} ({kb(p['size'])}), "
                    f"{len(blocks)} blocks, free {kb(p['total_free'])} (largest {kb(p['max_free'])}), attr {p['attr']:X}")
         out.append("  start     end       size        uid       name")
+        gaps = [g for g in m.get("gaps", []) if g["pid"] == p["pid"]]
+        # sysmem answers uid -1 both for free memory and for memory allocated without a UID (a
+        # game's VPL can be): a run bigger than the largest free block can't be free
+        for g in gaps:
+            g["no_uid"] = g["ret"] >= 0 and g["uid"] == 0xFFFFFFFF and g["end"] - g["start"] > p["max_free"]
+        unclear = sum(g["end"] - g["start"] for g in gaps if g["ret"] >= 0 and g["uid"] == 0xFFFFFFFF
+                      and not g["no_uid"])
+
+        def gap_rows(lo: int, hi: int) -> None:
+            """lo..hi has no listed block: what sysmem said about it, (free) where it wasn't asked"""
+            at = lo
+            for g in sorted(gaps, key=lambda g: g["start"] & 0x1FFFFFFF):
+                gs, ge = (g["start"] & 0x1FFFFFFF) | seg, (g["end"] & 0x1FFFFFFF) | seg
+                if ge <= lo or gs >= hi:
+                    continue
+                if gs > at:
+                    out.append(f"  {at:08X}  {gs:08X}  {kb(gs - at):>10}  (free)")
+                if g["ret"] < 0:
+                    what = f"(free? sysmem error {g['ret'] & 0xFFFFFFFF:08X})"
+                elif g["no_uid"]:
+                    what = "(allocated, no UID: bigger than the largest free block)"
+                elif g["uid"] == 0xFFFFFFFF:
+                    what = "(free)" if unclear == p["total_free"] else "(free, or allocated without a UID)"
+                else:
+                    what = f"(not listed; sysmem says uid {g['uid']:X})"
+                out.append(f"  {max(gs, at):08X}  {ge:08X}  {kb(ge - max(gs, at)):>10}  {what}")
+                at = ge
+            if at < hi:
+                out.append(f"  {at:08X}  {hi:08X}  {kb(hi - at):>10}  (free)")
+
         at = start
         for b in blocks:
             a = (b["addr"] & 0x1FFFFFFF) | seg
             size = b["size"] or b["extent"]
             if a > at:
-                out.append(f"  {at:08X}  {a:08X}  {kb(a - at):>10}  (free)")
+                gap_rows(at, a)
             mark = ""
             if b["extent"] and b["size"] and b["extent"] != b["size"]:
                 mark = f"   ! extent {b['extent']:X}"
             out.append(f"  {a:08X}  {a + size:08X}  {kb(size):>10}  {b['uid']:08X}  {b['name']}{mark}")
             at = max(at, a + size)
         if at < end:
-            out.append(f"  {at:08X}  {end:08X}  {kb(end - at):>10}  (free)")
+            gap_rows(at, end)
         out.append("")
     if everything and m["types"]:
         out.append("UID types: " + ", ".join(f"{t['name']} {t['count']}" for t in m["types"]))

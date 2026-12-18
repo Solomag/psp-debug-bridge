@@ -216,6 +216,12 @@ static struct { char name[32]; int count; } s_type[MEM_MAX_TYPES];
 static SceUID s_blk[MEM_MAX_BLOCKS];
 static int s_npart, s_ntype, s_nblk, s_nblk_seen, s_walk_err;
 
+#define MEM_MAX_GAPS 128
+/* runs between the listed blocks, and what sceKernelQueryMemoryInfo says about them */
+static struct { int pid; u32 start, end; int ret; SceUID uid; } s_gap[MEM_MAX_GAPS];
+static u32 s_baddr[MEM_MAX_BLOCKS], s_bsize[MEM_MAX_BLOCKS];
+static int s_ngap;
+
 static int has_text(const char *s, const char *w)
 {
     int i, j;
@@ -274,6 +280,95 @@ static void uid_walk(int all)
     pspSdkEnableInterrupts(intr);
 }
 
+static int blk_known(SceUID uid)
+{
+    int i;
+    for (i = 0; i < s_nblk; i++)
+        if (s_blk[i] == uid) return 1;
+    return 0;
+}
+
+static int same_answer(u32 a, int ret, SceUID uid)
+{
+    SceUID p = 0, u = 0;
+    int r = sceKernelQueryMemoryInfo(a, &p, &u);
+    return r == ret && (r < 0 || u == uid);
+}
+
+/* where the run from a that sceKernelQueryMemoryInfo answers with (ret, uid) ends, at most limit */
+static u32 run_end(u32 a, u32 limit, int ret, SceUID uid)
+{
+    u32 in = a, out, step = 0x100;
+    for (;;) {
+        u32 p = a + step;
+        if (p >= limit || p < a) { out = limit; break; }
+        if (!same_answer(p, ret, uid)) { out = p; break; }
+        in = p;
+        step <<= 1;
+    }
+    while (out - in > 0x100) {
+        u32 mid = in + (((out - in) >> 1) & ~0xFFu);
+        if (mid <= in) break;
+        if (same_answer(mid, ret, uid)) in = mid; else out = mid;
+    }
+    return out > a ? out : a + 0x100;
+}
+
+/*
+ * Memory that is allocated without a block of the walked type (the game's VPL
+ * is one) shows only as a gap. Ask sysmem about every gap: a block found there
+ * joins the list, anything else is kept as a run with sysmem's raw answer.
+ */
+static void probe_gaps(void)
+{
+    int i, j, guard = 0;
+    s_ngap = 0;
+    for (i = 0; i < s_nblk; i++) {
+        u32 a = 0, s = 0;
+        block_info(s_blk[i], &a, &s, NULL, NULL, 0);
+        s_baddr[i] = a & 0x1FFFFFFF;
+        s_bsize[i] = s ? s : 0x100;
+    }
+    for (i = 0; i < s_npart; i++) {
+        u32 seg = s_part[i].start & 0xE0000000, a = s_part[i].start & 0x1FFFFFFF, end = a + s_part[i].size;
+        for (j = 0; j < i; j++)
+            if ((s_part[j].start & 0x1FFFFFFF) == a) break;
+        if (j < i)
+            continue;   /* the same range as an earlier partition */
+        while (a < end && guard++ < 4096) {
+            u32 next = end;
+            int inside = 0;
+            for (j = 0; j < s_nblk; j++) {
+                if (a >= s_baddr[j] && a - s_baddr[j] < s_bsize[j]) { a = s_baddr[j] + s_bsize[j]; inside = 1; break; }
+                if (s_baddr[j] > a && s_baddr[j] < next) next = s_baddr[j];
+            }
+            if (inside)
+                continue;
+            SceUID p = 0, u = 0;
+            u32 ba = 0, bs = 0;
+            int r = sceKernelQueryMemoryInfo(seg | a, &p, &u);
+            if (r >= 0 && u > 0 && !blk_known(u) && s_nblk < MEM_MAX_BLOCKS
+                && block_info(u, &ba, &bs, NULL, NULL, 0) && bs) {
+                s_blk[s_nblk] = u;
+                s_baddr[s_nblk] = ba & 0x1FFFFFFF;
+                s_bsize[s_nblk] = bs;
+                s_nblk++;
+                continue;
+            }
+            u32 e = run_end(seg | a, seg | next, r, u) & 0x1FFFFFFF;
+            if (s_ngap < MEM_MAX_GAPS) {
+                s_gap[s_ngap].pid = s_part[i].pid;
+                s_gap[s_ngap].start = seg | a;
+                s_gap[s_ngap].end = seg | e;
+                s_gap[s_ngap].ret = r;
+                s_gap[s_ngap].uid = r >= 0 ? u : 0;
+                s_ngap++;
+            }
+            a = e;
+        }
+    }
+}
+
 static void mem_snapshot(void)
 {
     int pid, i, n;
@@ -302,6 +397,7 @@ static void mem_snapshot(void)
                 s_blk[n++] = s_blk[i];
         s_nblk = n;
     }
+    probe_gaps();
 }
 
 /*
@@ -371,6 +467,12 @@ int rcMemItem(int idx, char *out, int max)
         pid = part_of(addr, &end);
         ext = block_extent(uid, addr, end);
         n = mformat(line, sizeof(line), "B|%x|%x|%x|%x|%x|%x|%s\n", uid, pid, addr, size, attr, ext, name);
+        goto put;
+    }
+    idx -= s_nblk;
+    if (idx < s_ngap) {
+        n = mformat(line, sizeof(line), "G|%x|%x|%x|%x|%x\n", s_gap[idx].pid, s_gap[idx].start, s_gap[idx].end,
+                    s_gap[idx].ret, s_gap[idx].uid);
         goto put;
     }
     ret = 0;

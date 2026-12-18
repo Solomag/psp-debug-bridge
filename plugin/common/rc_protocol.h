@@ -61,7 +61,10 @@ enum {
  *   B|uid|pid|addr|size|attr|extent|name         a memory block (sceKernelQueryMemoryBlockInfo);
  *                                                extent: how far sceKernelQueryMemoryInfo finds the
  *                                                same block from addr (should equal size)
- *   E|what|error                                 (E|blocks: more blocks than the plugin lists)
+ *   G|pid|start|end|ret|uid                      a run between the listed blocks, with what
+ *                                                sceKernelQueryMemoryInfo returns there (ret < 0:
+ *                                                an error; else uid is the block it names)
+ *   E|what|error                                (E|blocks: more blocks than the plugin lists)
  */
 
 /*

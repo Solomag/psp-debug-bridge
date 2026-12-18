@@ -28,5 +28,8 @@ int rcNetLoad(void);
 int rcLock(int on);            /* 1: take the command lock (< 0 = busy), 0: give it back */
 int rcUsbMode(int mode);       /* RC_USBMODE_*: replies at once, switches after ~0.5 s */
 int rcSetNet(const char *ip, int shared);   /* the Wi-Fi state, for ping / info over USB */
+int rcMemItem(int idx, char *out, int max);  /* MEM line idx (0 takes the snapshot); 0 = no more */
+int rcPeek(unsigned int addr, void *dst, int n);   /* bytes copied (dst NULL: only checks the range), < 0 = not readable */
+int rcTrace(int op, int arg, void *dst, int max);  /* RC_TRACE_*: see rc_protocol.h */
 
 #endif

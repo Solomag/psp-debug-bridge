@@ -236,6 +236,30 @@ Please open an issue with the output of `pspdb info`, the PSP model, the firmwar
 - ARK does not open its VSH menu with SELECT alone while the PSP keeps Wi-Fi through DHCP; that is ARK's own check. Press **L+R+SELECT**, or set a static IP in the PSP's Wi-Fi profile.
 - Only tested on a PSP-3000 with ARK-5. PS Vita (Adrenaline) and PSP Go are untested.
 
+## Memory inspection
+
+For comparing a game's memory layout on the PSP with an emulator's: where the game's modules, thread stacks and memory blocks end up, and in what order they were allocated.
+
+```
+pspdb mem                     # user partition (2) and volatile memory (5): blocks and free gaps
+pspdb mem all                 # every partition, and the UID types with their object counts
+pspdb mem save snap.json      # partitions, blocks, threads (stack, gp, entry) and modules as JSON
+pspdb ps t                    # threads with their stack range, gp and entry address
+pspdb peek 08800000 100       # hex dump; pspdb peek 08800000 1800000 user.bin saves it
+pspdb trace start             # record allocations from now on
+pspdb trace show trace.json   # the records in the order the calls were made, also as JSON
+```
+
+`mem` lists every object of sysmem's memory block UID type with `sceKernelQueryMemoryBlockInfo`. Each block also carries an "extent": how far `sceKernelQueryMemoryInfo` finds the same block from its start, measured independently; a block whose extent differs from its size is marked with `!`.
+
+`trace` hooks the functions themselves (not just the syscalls), so it also sees the kernel's own calls: threadman allocating a thread's stack and the module manager allocating a module's memory show up as `alloc_k` records nested (deeper `depth`) under the call that caused them. Events: partition allocations and frees (kernel and user side, `sceKernelAllocMemoryBlock`), thread creation and deletion with the stack's address, FPL, VPL, message pipe and TLS pool creation and deletion, `sceKernelLoadModule`, `LoadModuleByID` and `UnloadModule`, every module start (from ARK's start module handler: text address and size), and `sceUtilityLoad*Module`. Records are 80 bytes; when the buffer is full, later events are counted as dropped.
+
+With `trace=1` in `pspdb.ini` the hooks go in when ARK loads the plugin, which is before the game's main module loads, so the whole boot is recorded.
+
+**Measuring without changing what is measured.** The plugin itself lives in kernel memory, but by default it loads the Wi-Fi modules into the user partition in games (about 300 KB) and holds a reserve there in homebrew. For measurements set `games=0` and `homebrew=0` and use the USB link. Also check ARK's settings: with "force high memory" on (or for a game that asks for more memory), ARK enlarges partition 2 and puts its ISO cache (8 MB on a PSP-2000/3000) into it. Otherwise that cache is in partition 9, in the extra memory of the PSP-2000 and later, and partition 2 is the stock 24 MB at `08800000`. `pspdb mem` shows both.
+
+The trace's hooks are tried at start and logged in `pspdb.log` (`trace: N functions hooked`; a function that starts with a branch is left alone and logged).
+
 ## Similar projects
 
 - [PSPLink](https://github.com/pspdev/psplinkusb) (USB). Version [2.0](https://github.com/173210/psplink) also has a Wi-Fi netshell. It is the classic developer shell: file access, loading prx modules, module and thread lists, reset. It needs a USB cable, or the old 1.5 kernel for its Wi-Fi mode, and has no live view or button input.

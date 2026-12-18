@@ -58,7 +58,9 @@ static struct {
     int usb;             /* USB link on */
     int usb_skips_wifi;  /* game / homebrew: no Wi-Fi when the USB link is up by then */
     int crash_log;       /* 0 off, 1 on unless another debugger's handler is in place, 2 on anyway */
-} cfg = { 20, 300, PSP_MEMORY_PARTITION_USER, 1, 1, 10, 700, 60, "", 1, 1, 1 };
+    int trace;           /* 1: record allocations from the start (meminfo.c) */
+    int trace_kb;        /* trace buffer, in kernel memory */
+} cfg = { 20, 300, PSP_MEMORY_PARTITION_USER, 1, 1, 10, 700, 60, "", 1, 1, 1, 0, 256 };
 static SceUID g_reserve = -1;
 
 /* ------------------------------------------------------------------ */
@@ -179,6 +181,8 @@ static void read_config(void)
             else if (!strcmp(line, "usb")) cfg.usb = parse_int(v);
             else if (!strcmp(line, "usb_skips_wifi")) cfg.usb_skips_wifi = parse_int(v);
             else if (!strcmp(line, "crash_log")) cfg.crash_log = parse_int(v);
+            else if (!strcmp(line, "trace")) cfg.trace = parse_int(v);
+            else if (!strcmp(line, "trace_kb")) cfg.trace_kb = parse_int(v);
             else if (!strcmp(line, "exclude")) {
                 int k = 0;
                 while (v[k] && v[k] != '\r' && k < (int)sizeof(cfg.exclude) - 1) { cfg.exclude[k] = v[k]; k++; }
@@ -892,14 +896,15 @@ int rcPsItem(int kind, int idx, char *out, int max)
         memset(&ti, 0, sizeof(ti));
         ti.size = sizeof(ti);
         if (sceKernelReferThreadStatus(id, &ti) < 0) {
-            n = format(line, sizeof(line), "T|%x|(gone)|0|0|0|0|0\n", id);
+            n = format(line, sizeof(line), "T|%x|(gone)|0|0|0|0|0|0|0|0|0\n", id);
         } else {
             char raw[33];
             memcpy(raw, ti.name, 32);
             raw[32] = 0;
             copy_name(name, raw, sizeof(name));
-            n = format(line, sizeof(line), "T|%x|%s|%x|%x|%x|%x|%x\n", id, name, ti.currentPriority, ti.status,
-                       ti.attr, ti.stackSize, ti.waitType);
+            n = format(line, sizeof(line), "T|%x|%s|%x|%x|%x|%x|%x|%x|%x|%x|%x\n", id, name, ti.currentPriority,
+                       ti.status, ti.attr, ti.stackSize, ti.waitType, (u32)ti.stack, (u32)ti.gpReg,
+                       (u32)ti.entry, ti.initPriority);
         }
     }
     if (n > max - 1) n = max - 1;
@@ -1810,6 +1815,8 @@ int module_start(SceSize args, void *argp)
      * memory now and give it to the network modules after homebrew_delay.
      */
     read_config();
+    if (cfg.trace && sceKernelInitApitype() < 0x200)    /* games and homebrew, not the XMB */
+        trace_boot(cfg.trace_kb);
     crash_init(cfg.crash_log);
     if (sceKernelInitApitype() < 0x200 && is_homebrew() && cfg.enabled_hbw && cfg.hbw_reserve_kb > 0) {
         const char *file = sceKernelInitFileName();

@@ -13,7 +13,7 @@
 #ifndef RC_PROTOCOL_H
 #define RC_PROTOCOL_H
 
-#define RC_VERSION      "2.6.1"
+#define RC_VERSION      "2.7.0"
 #define RC_PRODUCT      "PSP Debug Bridge"
 
 /* rcNetLoad: the program loaded network modules while we were loading them; still loading after 10 s
@@ -49,7 +49,93 @@ enum {
     RC_CMD_USB     = 19, /* a = RC_USBMODE_*: USB mass storage on / back to the debug link (XMB only) */
     RC_CMD_COPY    = 20, /* a = source path length, b = target path length; both follow; status = bytes copied */
     RC_CMD_SYNC    = 21, /* a = the PC's session number; -> rc_resp { magic, RC_USB_RESET_ACK, a } */
+    RC_CMD_MEM     = 22, /* -> chunked text lines, see rcMemItem */
+    RC_CMD_PEEK    = 23, /* a = address, b = length; status = length, then the bytes chunked */
+    RC_CMD_TRACE   = 24, /* a = RC_TRACE_*; see below */
 };
+
+/*
+ * MEM lines (fields separated by '|', numbers hex):
+ *   P|pid|start|size|attr|max_free|total_free    a memory partition
+ *   Y|type_name|count                            a UID type and how many objects it has
+ *   B|uid|pid|addr|size|attr|extent|name         a memory block (sceKernelQueryMemoryBlockInfo);
+ *                                                extent: how far sceKernelQueryMemoryInfo finds the
+ *                                                same block from addr (should equal size)
+ *   G|pid|start|end|ret|uid                      a run between the listed blocks, with what
+ *                                                sceKernelQueryMemoryInfo returns there (ret < 0:
+ *                                                an error; else uid is the block it names)
+ *   E|what|error                                (E|blocks: more blocks than the plugin lists)
+ */
+
+/*
+ * TRACE: allocation events recorded by hooks in sysmem, threadman, modulemgr and
+ * the utility module loader, from the plugin's start (trace=1 in pspdb.ini) or
+ * from RC_TRACE_START.
+ *   RC_TRACE_STATUS: payload rc_trace_status
+ *   RC_TRACE_START:  clear and record; status = result (< 0: no buffer, no hooks)
+ *   RC_TRACE_STOP:   stop recording (the hooks stay, passing calls through)
+ *   RC_TRACE_READ:   b = first record; chunked rc_trace_rec from there to the last
+ */
+#define RC_TRACE_STATUS 0
+#define RC_TRACE_START  1
+#define RC_TRACE_STOP   2
+#define RC_TRACE_READ   3
+#define RC_TRACE_CHUNK  (25 * 80)   /* records per READ chunk: 25 (fits the links' stacks) */
+
+enum {
+    RC_EV_ALLOC_K = 1,      /* SysMemForKernel sceKernelAllocPartitionMemory: arg pid, type, size, addr */
+    RC_EV_FREE_K,           /* SysMemForKernel sceKernelFreePartitionMemory: arg uid */
+    RC_EV_ALLOC_U,          /* SysMemUserForUser sceKernelAllocPartitionMemory */
+    RC_EV_FREE_U,
+    RC_EV_ALLOC_BLOCK,      /* sceKernelAllocMemoryBlock: arg type, size, params */
+    RC_EV_FREE_BLOCK,       /* sceKernelFreeMemoryBlock: arg uid */
+    RC_EV_THREAD_CREATE,    /* arg entry, priority, stack size, attr; addr/size: the stack */
+    RC_EV_THREAD_DELETE,    /* arg uid (also TerminateDelete) */
+    RC_EV_THREAD_EXIT_DELETE, /* arg exit status; the current thread */
+    RC_EV_FPL_CREATE,       /* arg pid, attr, block size, count */
+    RC_EV_FPL_DELETE,
+    RC_EV_VPL_CREATE,       /* arg pid, attr, size */
+    RC_EV_VPL_DELETE,
+    RC_EV_MSGPIPE_CREATE,   /* arg pid, attr, size */
+    RC_EV_MSGPIPE_DELETE,
+    RC_EV_TLSPL_CREATE,     /* arg pid, attr, block size, count */
+    RC_EV_TLSPL_DELETE,
+    RC_EV_MODULE_LOAD,      /* ModuleMgrForUser sceKernelLoadModule: name = path; arg flags */
+    RC_EV_MODULE_LOAD_ID,   /* sceKernelLoadModuleByID: arg fid, flags */
+    RC_EV_MODULE_UNLOAD,    /* arg modid */
+    RC_EV_MODULE_START,     /* any module about to start: addr = text, size = text + data + bss; arg modid */
+    RC_EV_UTIL_LOAD,        /* sceUtilityLoadModule and the Av/Net/Usb variants: arg id, kind */
+    RC_EV_UTIL_UNLOAD,
+};
+
+/* rc_trace_rec.flags */
+#define RC_TRACE_USER    1  /* the caller was in user mode (a syscall) */
+
+typedef struct {
+    unsigned int seq;       /* order of entry into the hooks; records are written when the call returns */
+    unsigned int time;      /* sceKernelGetSystemTimeLow() at entry, us */
+    unsigned short ev;      /* RC_EV_* */
+    unsigned char depth;    /* hooked calls already running on this thread (0: the outermost) */
+    unsigned char flags;    /* RC_TRACE_* */
+    int thid;               /* the calling thread */
+    unsigned int ra;        /* return address of the call (kernel side for a syscall) */
+    unsigned int arg[4];
+    int ret;
+    unsigned int addr;      /* the block, stack or module the call made or freed */
+    unsigned int size;
+    char name[32];
+} rc_trace_rec;             /* 80 bytes */
+
+typedef struct {
+    unsigned int count;     /* records */
+    unsigned int dropped;   /* events after the buffer filled */
+    unsigned int capacity;
+    unsigned int armed;     /* recording */
+    unsigned int hooks;     /* functions hooked */
+    unsigned int rec_size;  /* sizeof(rc_trace_rec) */
+    unsigned int seq;       /* next sequence number */
+    unsigned int buffer;    /* where the buffer is */
+} rc_trace_status;
 
 /*
  * PUTFILE with c != 0 (the PSPLink channel: what the PC sends must not overflow
@@ -117,7 +203,7 @@ enum {
 /*
  * PS lines (one per module / thread, fields separated by '|'):
  *   M|uid|name|text_addr|text_size|data_size|bss_size|attribute
- *   T|uid|name|cur_priority|status|attr|stack_size|wait_type
+ *   T|uid|name|cur_priority|status|attr|stack_size|wait_type|stack|gp|entry|init_priority
  *   E|kind|error   (listing that kind failed)
  * Numbers are hex.
  */

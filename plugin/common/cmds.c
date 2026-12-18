@@ -323,6 +323,79 @@ static int cmd_ps(void)
     return ok ? 0 : -1;
 }
 
+/* MEM: the partitions and memory blocks, as text lines batched into chunks */
+static int cmd_mem(void)
+{
+    char buf[1024];
+    char line[160];
+    int used = 0, idx;
+    int ok = send_resp(0, RC_LEN_CHUNKED) == 0;
+    for (idx = 0; ok; idx++) {
+        int n = rcMemItem(idx, line, sizeof(line));
+        if (n == 0) break;
+        if (n < 0) {
+            cmd_log("mem %d: %08X", idx, n);
+            n = cmd_fmt(line, sizeof(line), "E|mem|%08X\n", n);
+        }
+        if (used + n > (int)sizeof(buf)) {
+            ok = send_chunk(buf, used) == 0;
+            used = 0;
+        }
+        memcpy(buf + used, line, n);
+        used += n;
+        if (line[0] == 'E' && line[2] == 'm' && line[3] == 'e') break;   /* E|mem: rcMemItem failed */
+    }
+    if (ok && used) ok = send_chunk(buf, used) == 0;
+    if (ok) ok = send_chunk(NULL, 0) == 0;
+    return ok ? 0 : -1;
+}
+
+/* PEEK: a = address, b = length; status = length or the error, then the bytes chunked */
+static int cmd_peek(const rc_req *q)
+{
+    char buf[1024];
+    unsigned int addr = q->a, left = q->b;
+    if (left == 0 || left > 32 * 1024 * 1024) return send_resp(-1, 0);
+    /* the whole range first, so a refusal comes before any data */
+    int r = rcPeek(addr, NULL, (int)left);
+    if (r < 0) return send_resp(r, 0);
+    int ok = send_resp(q->b, RC_LEN_CHUNKED) == 0;
+    while (ok && left) {
+        int n = left > sizeof(buf) ? (int)sizeof(buf) : (int)left;
+        n = rcPeek(addr, buf, n);
+        if (n <= 0) { ok = 0; break; }
+        ok = send_chunk(buf, n) == 0;
+        addr += n;
+        left -= n;
+    }
+    if (ok) ok = send_chunk(NULL, 0) == 0;
+    return ok ? 0 : -1;
+}
+
+/* TRACE: a = RC_TRACE_*, b = its argument */
+static int cmd_trace(const rc_req *q)
+{
+    char buf[RC_TRACE_CHUNK];
+    if (q->a == RC_TRACE_STATUS) {
+        rc_trace_status st;
+        int r = rcTrace(RC_TRACE_STATUS, 0, &st, sizeof(st));
+        if (r < 0) return send_resp(r, 0);
+        r = send_resp(0, sizeof(st));
+        return r == 0 ? tx_send(&st, sizeof(st)) : r;
+    }
+    if (q->a != RC_TRACE_READ)
+        return send_resp(rcTrace(q->a, q->b, NULL, 0), 0);
+    int first = q->b, ok = send_resp(0, RC_LEN_CHUNKED) == 0;
+    while (ok) {
+        int n = rcTrace(RC_TRACE_READ, first, buf, sizeof(buf));
+        if (n <= 0) break;
+        ok = send_chunk(buf, n) == 0;
+        first += n / sizeof(rc_trace_rec);
+    }
+    if (ok) ok = send_chunk(NULL, 0) == 0;
+    return ok ? 0 : -1;
+}
+
 static int cmd_load(const rc_req *q)
 {
     char path[CMD_PATH_MAX];
@@ -442,6 +515,9 @@ static int cmd_dispatch(const rc_req *q)
     case RC_CMD_USB:     r = send_resp(cmd_usb((int)q->a), 0); break;
     case RC_CMD_COPY:    r = cmd_copy(q); break;
     case RC_CMD_SYNC:    r = send_resp(RC_USB_RESET_ACK, q->a); break;
+    case RC_CMD_MEM:     r = cmd_mem(); break;
+    case RC_CMD_PEEK:    r = cmd_peek(q); break;
+    case RC_CMD_TRACE:   r = cmd_trace(q); break;
     default:             r = send_resp(-1, 0); break;
     }
     if (locked) rcLock(0);

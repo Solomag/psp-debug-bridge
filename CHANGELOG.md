@@ -2,6 +2,14 @@
 
 Full release notes are on the [Releases](../../releases) page. Updating: copy `SEPLUGINS/pspdb/` over the old one and reboot the PSP; take `pc/` from the same release.
 
+## 2.7.0
+- Memory inspection, for comparing a game's memory layout on the PSP with an emulator's:
+  - `pspdb mem [all]`: the memory partitions and every memory block in them (UID, address, size, name), with the free gaps; `pspdb mem save FILE.json` adds the threads and modules.
+  - `pspdb ps`: threads show their stack range, `gp` and entry address.
+  - `pspdb peek ADDR LEN [FILE]`: read RAM, VRAM or the scratchpad.
+  - `pspdb trace`: a log of partition allocations and frees (kernel and user side, so thread stacks and module memory too), thread, FPL, VPL, message pipe and TLS pool creation and deletion, module loads and starts, and utility module loads. With `trace=1` in `pspdb.ini` it records from the plugin's start, before the game's main module loads.
+  - None of it allocates in the user partition: the trace buffer (`trace_kb`) is in kernel memory.
+
 ## 2.6.1
 - Fix: without `pyusb` the PC tool stopped with an error instead of using Wi-Fi (also on Windows). `pspdb view` without Tk now prints a clear message.
 - Checked on Linux (Ubuntu 24.04 in WSL) over Wi-Fi: ping, info, shot, get, put, ls, rm, press, battery. Linux USB and macOS are still untested.

@@ -36,6 +36,14 @@ Usage (python -X utf8 pspdb.py ...):
   pspdb view [full] [N]         live picture in a window (half size frames; full = 480x272, slower);
                                 keys held in the window are held on the PSP; N = quit after N frames
   pspdb fps [S]                 frame rate on the PSP, measured over S seconds (default 1, max 10)
+  pspdb mem [all]               memory partitions and the blocks in them (user and volatile memory;
+                                all: every partition), free gaps between blocks
+  pspdb mem save FILE.json      the partitions, blocks, threads (with stacks) and modules as JSON
+  pspdb peek ADDR LEN [FILE]    read memory (hex dump, or saved to FILE)
+  pspdb trace start [KB]        record allocations from now on (KB: buffer size in kernel memory)
+  pspdb trace stop|status       stop recording / how many records, dropped, hooks
+  pspdb trace [show] [FILE.json]  the records in order (and saved as JSON); trace=1 in pspdb.ini
+                                records from the plugin's start, before the game loads
   pspdb usb storage             XMB only: the Memory Stick becomes a USB drive on the PC
                                 (the debug link is off meanwhile; file commands are refused)
   pspdb usb back                back to the debug link (goes over Wi-Fi; unplugging the cable works too)
@@ -77,6 +85,14 @@ CHUNKED = 0xFFFFFFFF
 CMD_PING, CMD_SHOT, CMD_INPUT, CMD_HOME, CMD_EXIT, CMD_GETFILE, CMD_PUTFILE = 1, 2, 3, 4, 5, 6, 7
 CMD_DELETE, CMD_LIST, CMD_MKDIR, CMD_INFO, CMD_REBOOT, CMD_RUN, CMD_SCREEN = 8, 9, 10, 11, 12, 13, 14
 CMD_PS, CMD_LOAD, CMD_PAD, CMD_FPS, CMD_USB, CMD_COPY, CMD_SYNC = 15, 16, 17, 18, 19, 20, 21
+CMD_MEM, CMD_PEEK, CMD_TRACE = 22, 23, 24
+TRACE_STATUS, TRACE_START, TRACE_STOP, TRACE_READ = 0, 1, 2, 3
+TRACE_REC = struct.Struct("<IIHBBiI4IiII32s")   # rc_trace_rec
+TRACE_EVENTS = [None, "alloc_k", "free_k", "alloc_u", "free_u", "alloc_block", "free_block",
+                "thread_create", "thread_delete", "thread_exit_delete", "fpl_create", "fpl_delete",
+                "vpl_create", "vpl_delete", "msgpipe_create", "msgpipe_delete", "tlspl_create",
+                "tlspl_delete", "module_load", "module_load_id", "module_unload", "module_start",
+                "util_load", "util_unload"]
 USB_LINK, USB_STORAGE = 0, 1
 USB_ERRORS = {-1: "bad mode", -2: "storage mode works in the XMB only (quit the game first)",
               -3: "the plugin's USB is off (usb=0 in pspdb.ini, or it failed to start: see pspdb log)",
@@ -84,7 +100,7 @@ USB_ERRORS = {-1: "bad mode", -2: "storage mode works in the XMB only (quit the 
               -5: "the XMB's own USB Connection has the port: leave it on the PSP (O) or unplug the cable",
               -6: "PSPLink has the USB port (pspdb uses its connection)"}
 ERR_BUSY, ERR_STORAGE, ERR_PROTECTED = -20, -21, -22
-PC_VERSION = "2.6.1"      # the plugin version this tool was released with (tools/package.sh checks it)
+PC_VERSION = "2.7.0"      # the plugin version this tool was released with (tools/package.sh checks it)
 USB_VID, USB_PID = 0x054C, 0x01CE
 USB_EP_IN, USB_EP_OUT, USB_PACKET = 0x81, 0x02, 64
 USB_REQ_RESET, USB_RESET_ACK = 1, -30
@@ -714,9 +730,70 @@ class Psp:
             if f[0] == "E" and len(f) == 3:
                 print(f"warning: listing {'modules' if f[1] == '0' else 'threads'} failed on the PSP: 0x{f[2]}",
                       file=sys.stderr)
-            elif len(f) == 8:
+            elif f[0] == "M" and len(f) == 8 or f[0] == "T" and len(f) >= 8:
                 (mods if f[0] == "M" else threads).append(f[1:])
         return mods, threads
+
+    def mem(self) -> dict:
+        """partitions, UID types and memory blocks (rc_protocol.h MEM lines), numbers as ints"""
+        st, data = self.request(CMD_MEM)
+        if st < 0:
+            raise PspError(f"mem failed: {st}" + (" (plugin older than 2.7?)" if st == -1 else ""))
+        out: dict = {"partitions": [], "types": [], "blocks": [], "gaps": [], "errors": []}
+        for line in data.decode("utf-8", "replace").splitlines():
+            f = line.split("|")
+            if f[0] == "P" and len(f) == 7:
+                pid, start, size, attr, maxfree, totalfree = (int(x, 16) for x in f[1:])
+                out["partitions"].append({"pid": pid, "start": start, "size": size, "attr": attr,
+                                          "max_free": maxfree, "total_free": totalfree})
+            elif f[0] == "Y" and len(f) == 3:
+                out["types"].append({"name": f[1], "count": int(f[2], 16)})
+            elif f[0] == "B" and len(f) >= 8:
+                uid, pid, addr, size, attr, ext = (int(x, 16) for x in f[1:7])
+                out["blocks"].append({"uid": uid, "pid": pid, "addr": addr, "size": size, "attr": attr,
+                                      "extent": ext, "name": "|".join(f[7:])})
+            elif f[0] == "G" and len(f) == 6:
+                pid, start, end, ret, uid = (int(x, 16) for x in f[1:])
+                out["gaps"].append({"pid": pid, "start": start, "end": end,
+                                    "ret": ret - (1 << 32) if ret & 0x80000000 else ret, "uid": uid})
+            elif f[0] == "E":
+                out["errors"].append(line)
+        return out
+
+    def peek(self, addr: int, length: int) -> bytes:
+        st, data = self.request(CMD_PEEK, addr, length)
+        if st < 0:
+            why = {-1: "bad length (or plugin older than 2.7)", -2: "not RAM, VRAM or scratchpad"}.get(st, "")
+            raise PspError(f"peek {addr:08X}+{length:X}: {st}" + (f" ({why})" if why else ""))
+        if len(data) != length:
+            raise PspError(f"peek: got {len(data)} of {length} bytes")
+        return data
+
+    def trace_cmd(self, op: int, arg: int = 0) -> int:
+        st, _ = self.request(CMD_TRACE, op, arg)
+        return st
+
+    def trace_status(self) -> dict:
+        st, data = self.request(CMD_TRACE, TRACE_STATUS)
+        if st < 0 or len(data) < 32:
+            raise PspError(f"trace status failed: {st}" + (" (plugin older than 2.7?)" if st == -1 else ""))
+        keys = ("count", "dropped", "capacity", "armed", "hooks", "rec_size", "seq", "buffer")
+        return dict(zip(keys, struct.unpack("<8I", data[:32])))
+
+    def trace_read(self) -> list[dict]:
+        st, data = self.request(CMD_TRACE, TRACE_READ, 0)
+        if st < 0:
+            raise PspError(f"trace read failed: {st}")
+        recs = []
+        for i in range(0, len(data) - TRACE_REC.size + 1, TRACE_REC.size):
+            (seq, t, ev, depth, flags, thid, ra, a0, a1, a2, a3, ret, addr, size,
+             name) = TRACE_REC.unpack_from(data, i)
+            recs.append({"seq": seq, "time_us": t, "event": TRACE_EVENTS[ev] if ev < len(TRACE_EVENTS) else ev,
+                         "depth": depth, "user": bool(flags & 1), "thid": thid, "ra": ra,
+                         "args": [a0, a1, a2, a3], "ret": ret, "addr": addr, "size": size,
+                         "name": name.split(b"\0", 1)[0].decode("latin-1")})
+        recs.sort(key=lambda r: r["seq"])
+        return recs
 
     def fps(self, seconds: float) -> tuple[float, int, int, float]:
         """(frames per second, flips, vblanks, seconds measured)"""
@@ -1071,13 +1148,135 @@ def ps_text(mods: list[list[str]], threads: list[list[str]], which: str, flt: st
         if out:
             out.append("")
         out.append(f"threads: {len(rows)}" + (f" of {len(threads)}" if flt else ""))
-        out.append("     uid  pri  status   wait         stack  mode  name")
-        for uid, name, pri, status, attr, stack, wait in rows:
+        out.append("     uid  pri  status   wait         stack  stack_range        gp        entry     mode  name")
+        for uid, name, pri, status, attr, stack, wait, *more in rows:
             stv = int(status, 16)
             sts = "+".join(v for k, v in THREAD_STATUS.items() if stv & k) or str(stv)
             wt = WAIT_TYPES.get(int(wait, 16), wait) if stv & 4 else ""
             mode = "user" if int(attr, 16) & 0x80000000 else "kern"
-            out.append(f"{int(uid, 16):08X} {int(pri, 16):4d}  {sts:<8} {wt:<11} {int(stack, 16):6d}  {mode}  {name}")
+            # plugins before 2.7 send no stack address, gp or entry
+            base, gp, entry = (int(x, 16) for x in more[:3]) if len(more) >= 3 else (0, 0, 0)
+            rng = f"{base:08X}-{base + int(stack, 16):08X}" if base else " " * 17
+            out.append(f"{int(uid, 16):08X} {int(pri, 16):4d}  {sts:<8} {wt:<11} {int(stack, 16):6d}  {rng}  "
+                       f"{gp:08X}  {entry:08X}  {mode}  {name}")
+    return out
+
+
+def thread_dicts(threads: list[list[str]]) -> list[dict]:
+    out = []
+    for t in threads:
+        d = {"uid": int(t[0], 16), "name": t[1], "priority": int(t[2], 16), "status": int(t[3], 16),
+             "attr": int(t[4], 16), "stack_size": int(t[5], 16), "wait_type": int(t[6], 16)}
+        if len(t) >= 11:
+            d.update(stack=int(t[7], 16), gp=int(t[8], 16), entry=int(t[9], 16), init_priority=int(t[10], 16))
+        out.append(d)
+    return out
+
+
+def module_dicts(mods: list[list[str]]) -> list[dict]:
+    return [{"uid": int(m[0], 16), "name": m[1], "text_addr": int(m[2], 16), "text_size": int(m[3], 16),
+             "data_size": int(m[4], 16), "bss_size": int(m[5], 16), "attr": int(m[6], 16)} for m in mods]
+
+
+def kb(n: int) -> str:
+    return f"{n / 1024:.0f} KB" if n % 1024 == 0 or n >= 64 * 1024 else f"{n} B"
+
+
+def mem_text(m: dict, everything: bool) -> list[str]:
+    """blocks by partition and address, with the free gaps between them"""
+    out = [f"error on the PSP: {e}" for e in m["errors"]]
+    # the user partition and volatile memory unless asked for all
+    parts = [p for p in m["partitions"] if everything or p["pid"] in (2, 5)]
+    for p in parts:
+        seg = p["start"] & 0xE0000000      # shown in the partition's own segment (88... for the kernel)
+        start, end = p["start"], p["start"] + p["size"]
+        blocks = sorted((b for b in m["blocks"] if b["pid"] == p["pid"]), key=lambda b: b["addr"] & 0x1FFFFFFF)
+        out.append(f"partition {p['pid']}: {p['start']:08X}-{p['start'] + p['size']:08X} ({kb(p['size'])}), "
+                   f"{len(blocks)} blocks, free {kb(p['total_free'])} (largest {kb(p['max_free'])}), attr {p['attr']:X}")
+        out.append("  start     end       size        uid       name")
+        gaps = [g for g in m.get("gaps", []) if g["pid"] == p["pid"]]
+        # sysmem answers uid -1 both for free memory and for memory allocated without a UID (a
+        # game's VPL can be): a run bigger than the largest free block can't be free
+        for g in gaps:
+            g["no_uid"] = g["ret"] >= 0 and g["uid"] == 0xFFFFFFFF and g["end"] - g["start"] > p["max_free"]
+        unclear = sum(g["end"] - g["start"] for g in gaps if g["ret"] >= 0 and g["uid"] == 0xFFFFFFFF
+                      and not g["no_uid"])
+
+        def gap_rows(lo: int, hi: int) -> None:
+            """lo..hi has no listed block: what sysmem said about it, (free) where it wasn't asked"""
+            at = lo
+            for g in sorted(gaps, key=lambda g: g["start"] & 0x1FFFFFFF):
+                gs, ge = (g["start"] & 0x1FFFFFFF) | seg, (g["end"] & 0x1FFFFFFF) | seg
+                if ge <= lo or gs >= hi:
+                    continue
+                if gs > at:
+                    out.append(f"  {at:08X}  {gs:08X}  {kb(gs - at):>10}  (free)")
+                if g["ret"] < 0:
+                    what = f"(free? sysmem error {g['ret'] & 0xFFFFFFFF:08X})"
+                elif g["no_uid"]:
+                    what = "(allocated, no UID: bigger than the largest free block)"
+                elif g["uid"] == 0xFFFFFFFF:
+                    what = "(free)" if unclear == p["total_free"] else "(free, or allocated without a UID)"
+                else:
+                    what = f"(not listed; sysmem says uid {g['uid']:X})"
+                out.append(f"  {max(gs, at):08X}  {ge:08X}  {kb(ge - max(gs, at)):>10}  {what}")
+                at = ge
+            if at < hi:
+                out.append(f"  {at:08X}  {hi:08X}  {kb(hi - at):>10}  (free)")
+
+        at = start
+        for b in blocks:
+            a = (b["addr"] & 0x1FFFFFFF) | seg
+            size = b["size"] or b["extent"]
+            if a > at:
+                gap_rows(at, a)
+            mark = ""
+            if b["extent"] and b["size"] and b["extent"] != b["size"]:
+                mark = f"   ! extent {b['extent']:X}"
+            out.append(f"  {a:08X}  {a + size:08X}  {kb(size):>10}  {b['uid']:08X}  {b['name']}{mark}")
+            at = max(at, a + size)
+        if at < end:
+            gap_rows(at, end)
+        out.append("")
+    if everything and m["types"]:
+        out.append("UID types: " + ", ".join(f"{t['name']} {t['count']}" for t in m["types"]))
+    return out
+
+
+def trace_text(recs: list[dict]) -> list[str]:
+    out = []
+    t0 = recs[0]["time_us"] if recs else 0
+    for r in recs:
+        ev, a = r["event"], r["args"]
+        if ev in ("alloc_k", "alloc_u"):
+            what = f"pid {a[0]} type {a[1]} size {a[2]:X}" + (f" at {a[3]:08X}" if a[3] else "")
+        elif ev == "alloc_block":
+            what = f"type {a[0]} size {a[1]:X}"
+        elif ev == "thread_create":
+            what = f"entry {a[0]:08X} prio {a[1]:X} stack {a[2]:X} attr {a[3]:X}"
+        elif ev in ("fpl_create", "tlspl_create"):
+            what = f"pid {a[0]} attr {a[1]:X} block {a[2]:X} x {a[3]}"
+        elif ev in ("vpl_create", "msgpipe_create"):
+            what = f"pid {a[0]} attr {a[1]:X} size {a[2]:X}"
+        elif ev in ("util_load", "util_unload"):
+            what = f"{['module', 'av', 'net', 'usb'][a[1] & 3]} {a[0]:X}"
+        elif ev == "module_start":
+            what = f"modid {a[0]:X}"
+        else:
+            what = f"{a[0]:X}"
+        where = f" -> {r['addr']:08X}+{r['size']:X}" if r["addr"] else ""
+        ret = r["ret"] if -0x1000 < r["ret"] < 0x1000 else r["ret"] & 0xFFFFFFFF
+        out.append(f"{(r['time_us'] - t0) & 0xFFFFFFFF:>10}us {r['thid'] & 0xFFFFFFFF:08X} {'u' if r['user'] else 'k'}"
+                   f" {'  ' * min(r['depth'], 8)}{ev} {r['name']!r} {what} = {ret:X}{where}")
+    return out
+
+
+def hexdump(data: bytes, base: int) -> list[str]:
+    out = []
+    for i in range(0, len(data), 16):
+        row = data[i:i + 16]
+        text = "".join(chr(c) if 32 <= c < 127 else "." for c in row)
+        out.append(f"{base + i:08X}  {row.hex(' '):<47}  {text}")
     return out
 
 
@@ -1525,6 +1724,59 @@ def command(p: "Psp", cmd: str, args: list[str], ms: int) -> int:
         which = args[0] if args and args[0] in ("m", "t") else ""
         flt = " ".join(args[1:] if which else args)
         print("\n".join(ps_text(*p.ps(), which, flt)))
+    elif cmd == "mem":
+        if args and args[0] == "save":
+            if len(args) != 2:
+                raise PspError("usage: pspdb mem save FILE.json")
+            m = p.mem()
+            mods, threads = p.ps()
+            m["threads"] = thread_dicts(threads)
+            m["modules"] = module_dicts(mods)
+            m["time"] = time.strftime("%Y-%m-%d %H:%M:%S")
+            Path(args[1]).write_text(json.dumps(m, indent=1))
+            print(f"{args[1]}: {len(m['partitions'])} partitions, {len(m['blocks'])} blocks, "
+                  f"{len(m['threads'])} threads, {len(m['modules'])} modules")
+        elif len(args) > 1 or (args and args[0] != "all"):
+            raise PspError("usage: pspdb mem [all] | pspdb mem save FILE.json")
+        else:
+            print("\n".join(mem_text(p.mem(), bool(args))))
+    elif cmd == "peek":
+        if len(args) not in (2, 3):
+            raise PspError("usage: pspdb peek ADDR LEN [FILE]  (hex; e.g. peek 08800000 100)")
+        try:
+            addr, length = int(args[0], 16), int(args[1], 16)
+        except ValueError:
+            raise PspError("peek: ADDR and LEN are hex numbers")
+        data = p.peek(addr, length)
+        if len(args) == 3:
+            Path(args[2]).write_bytes(data)
+            print(f"{args[2]}: {len(data)} bytes from {addr:08X}")
+        else:
+            print("\n".join(hexdump(data, addr)))
+    elif cmd == "trace":
+        op = args[0] if args else "show"
+        if op == "start":
+            st = p.trace_cmd(TRACE_START, int(args[1]) if len(args) > 1 else 0)
+            why = {-1: "plugin older than 2.7?", -2: "no kernel memory for the buffer",
+                   -3: "no functions could be hooked"}.get(st, "")
+            print(f"recording, {st} functions hooked" if st > 0 else f"trace start failed: {st} ({why})")
+        elif op == "stop":
+            p.trace_cmd(TRACE_STOP)
+            print("stopped")
+        elif op == "status":
+            s = p.trace_status()
+            print(f"{'recording' if s['armed'] else 'stopped'}: {s['count']} of {s['capacity']} records, "
+                  f"{s['dropped']} dropped, {s['hooks']} functions hooked, buffer at {s['buffer']:08X}")
+        else:
+            rest = args[1:] if op == "show" else args
+            if len(rest) > 1:
+                raise PspError("usage: pspdb trace start [KB] | stop | status | [show] [FILE.json]")
+            s = p.trace_status()
+            recs = p.trace_read()
+            if rest:
+                Path(rest[0]).write_text(json.dumps({"status": s, "records": recs}, indent=1))
+            print("\n".join(trace_text(recs)))
+            print(f"{len(recs)} records, {s['dropped']} dropped" + (f"; saved to {rest[0]}" if rest else ""))
     elif cmd == "load":
         if not args or len(args) > 2 or (len(args) == 2 and args[1] != "stop"):
             raise PspError("usage: pspdb load PSP_PATH.prx [stop]")

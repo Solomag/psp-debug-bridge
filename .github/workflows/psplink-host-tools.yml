@@ -1,0 +1,67 @@
+name: PSPLink host tools (Linux, macOS)
+
+# Builds usbhostfs_pc and pspsh from the upstream psplinkusb sources, pinned to one commit,
+# so that Linux and macOS users do not have to. Upstream ships these only for Windows.
+# psplinkusb is BSD-3-Clause; its LICENSE goes into every archive.
+
+on:
+  workflow_dispatch: {}
+  push:
+    branches: [ci-host-tools]
+
+env:
+  PSPLINKUSB_REF: 609e014a9d271ed6ffda50b00b9cdfe423c7cabf
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: ubuntu-latest,   name: linux-x86_64 }
+          - { os: macos-latest,    name: macos-arm64 }
+          - { os: macos-15-intel,  name: macos-x86_64 }
+    runs-on: ${{ matrix.os }}
+    steps:
+      - name: Fetch psplinkusb
+        run: |
+          git clone https://github.com/pspdev/psplinkusb.git src
+          git -C src checkout "$PSPLINKUSB_REF"
+
+      - name: Dependencies (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get -y install libusb-1.0-0-dev libreadline-dev pkg-config g++
+
+      - name: Dependencies (macOS)
+        if: runner.os == 'macOS'
+        run: brew install libusb readline pkg-config
+
+      - name: Build
+        run: |
+          if [ "$RUNNER_OS" = macOS ]; then
+            RL=$(brew --prefix readline)
+            export CPPFLAGS="-I$RL/include" LDFLAGS="-L$RL/lib"
+            export CFLAGS="$CPPFLAGS" CXXFLAGS="$CPPFLAGS"
+          fi
+          make -C src/usbhostfs_pc
+          make -C src/pspsh LIBS="${LDFLAGS:-} -lreadline"
+
+      - name: Smoke test
+        run: |
+          file src/usbhostfs_pc/usbhostfs_pc src/pspsh/pspsh
+          (src/usbhostfs_pc/usbhostfs_pc -h 2>&1 || true) | head -5
+          (src/pspsh/pspsh -h 2>&1 || true) | head -5
+
+      - name: Package
+        run: |
+          mkdir out
+          cp src/usbhostfs_pc/usbhostfs_pc src/pspsh/pspsh src/LICENSE out/
+          cp src/usbhostfs_pc/50-psplink.rules out/ 2>/dev/null || true
+          echo "psplinkusb $PSPLINKUSB_REF (https://github.com/pspdev/psplinkusb), BSD-3-Clause, built unmodified." > out/SOURCE.txt
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: psplink-host-tools-${{ matrix.name }}
+          path: out/

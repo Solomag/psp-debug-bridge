@@ -431,8 +431,11 @@ class UsbLink:
     idle_limit = None
 
     def __init__(self) -> None:
-        import usb.core
-        import usb.util
+        try:
+            import usb.core
+            import usb.util
+        except ImportError:
+            raise UsbUnavailable("USB needs pyusb: pip install pyusb libusb-package")
         try:
             dev = usb.core.find(idVendor=USB_VID, idProduct=USB_PID, backend=_usb_backend())
         except usb.core.NoBackendError:
@@ -1097,7 +1100,10 @@ def view(p: "Psp", half: bool, frames: int = 0) -> None:
     One worker thread does all network traffic: button changes first, then a frame."""
     import queue
     import threading
-    import tkinter as tk
+    try:
+        import tkinter as tk
+    except ImportError:
+        raise PspError("'view' needs Tk (Linux: sudo apt install python3-tk); 'shot' works without it")
 
     root = tk.Tk()
     root.title("PSP — connecting")

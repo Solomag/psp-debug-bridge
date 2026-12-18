@@ -115,7 +115,7 @@ Mass storage mode uses the system's own USB ID, so it needs no extra driver. The
 [PSPLink](https://github.com/pspdev/psplinkusb) does the debugging (its shell, gdb, loading modules); pspdb keeps doing screenshots, the live view, buttons, files and info over the same USB cable. When PSPLink's USB module is loaded, pspdb does not start its own USB device: it sends its data through one of PSPLink's channels (channel 7). On the PC, usbhostfs_pc offers that channel as TCP port 10007, and the PC tool uses it. Without PSPLink nothing changes.
 
 1. Install PSPLink on the PSP (`PSP/GAME/PSPLINK`, from the psplinkusb release) and keep pspdb's plugin as it is.
-2. On Windows, get `pspsh-windows.zip` from the [psplinkusb releases](https://github.com/pspdev/psplinkusb/releases/download/latest/pspsh-windows.zip); it holds `usbhostfs_pc.exe` and `pspsh.exe`. On Linux and macOS, build them from psplinkusb.
+2. On Windows, get `pspsh-windows.zip` from the [psplinkusb releases](https://github.com/pspdev/psplinkusb/releases/download/latest/pspsh-windows.zip); it holds `usbhostfs_pc.exe` and `pspsh.exe`. On Linux and macOS, build them from psplinkusb, or take the ones this repository builds (Actions → "PSPLink host tools" → latest run → artifact for your system; unmodified psplinkusb, BSD-3-Clause; they need `libusb-1.0` and `readline` installed, e.g. `sudo apt install libusb-1.0-0 libreadline8` or `brew install libusb readline`). Those builds compile and start, but have not been tried against a PSP.
 3. **Windows driver:** PSPLink's device is `054C 01C9` ("PSP Type B"). Give it a libusb driver with [Zadig](https://zadig.akeo.ie) (Options → List All Devices, pick `054C 01C9`, driver **libusb-win32**, Install Driver). This is a different device from pspdb's own `054C 01CE`, so the WinUSB driver for pspdb stays.
 4. Start PSPLink on the PSP, then usbhostfs_pc on the PC. Its argument is the folder the PSP sees as `host0:`. The Windows build is a Cygwin program: run it with no argument from inside that folder, or give the folder as `/cygdrive/e/psp/host0`; `E:/psp/host0` does not work.
 5. `pspdb ping` shows `link=psplink usb=psplink`. Without `--usb`/`--wifi` the PC tool finds PSPLink by itself; `--psplink` forces it.
@@ -218,7 +218,7 @@ Tested on one PSP-3000 (6.61, ARK 5.3.0 + cIPL) with Windows 10. Everything else
 |---|---|---|
 | PSP | PSP-3000 | PSP-1000, 2000, Street, Go; PS Vita (Adrenaline) |
 | Firmware / CFW | 6.61, ARK 5.3.0 | other ARK versions, PRO, ME, 6.60 |
-| PC | Windows 10 (USB, Wi-Fi, PSPLink) | Windows 11, Linux, macOS (by code only) |
+| PC | Windows 10 (USB, Wi-Fi, PSPLink) | Windows 11, macOS; Linux USB and PSPLink (Linux Wi-Fi was checked from Ubuntu 24.04 in WSL: ping, shot, get, put, ls, rm, press, battery) |
 | Battery | one replacement battery | the stock battery |
 
 Please open an issue with the output of `pspdb info`, the PSP model, the firmware/CFW and what you did. Support is on a best-effort basis by one author with one PSP. See [SECURITY.md](SECURITY.md) before using it on a network that is not yours. Not affiliated with or endorsed by Sony; use at your own risk.

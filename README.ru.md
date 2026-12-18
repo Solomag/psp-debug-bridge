@@ -115,7 +115,7 @@
 Отладкой занимается [PSPLink](https://github.com/pspdev/psplinkusb) (его оболочка, gdb, загрузка модулей), а pspdb по тому же USB-кабелю по-прежнему делает снимки экрана, живую картинку, нажатия, файлы и info. Когда USB-модуль PSPLink загружен, pspdb не запускает своё USB-устройство и передаёт данные по одному из каналов PSPLink (канал 7). На ПК usbhostfs_pc отдаёт этот канал как TCP-порт 10007, и утилита на ПК работает через него. Без PSPLink всё как раньше.
 
 1. Поставь PSPLink на PSP (`PSP/GAME/PSPLINK`, из выпуска psplinkusb); плагин pspdb остаётся как есть.
-2. На Windows скачай `pspsh-windows.zip` из [выпусков psplinkusb](https://github.com/pspdev/psplinkusb/releases/download/latest/pspsh-windows.zip): в нём `usbhostfs_pc.exe` и `pspsh.exe`. На Linux и macOS их собирают из psplinkusb.
+2. На Windows скачай `pspsh-windows.zip` из [выпусков psplinkusb](https://github.com/pspdev/psplinkusb/releases/download/latest/pspsh-windows.zip): в нём `usbhostfs_pc.exe` и `pspsh.exe`. На Linux и macOS их собирают из psplinkusb или берут готовые из этого репозитория (Actions → «PSPLink host tools» → последний запуск → артефакт для своей системы; psplinkusb без изменений, BSD-3-Clause; нужны установленные `libusb-1.0` и `readline`, например `sudo apt install libusb-1.0-0 libreadline8` или `brew install libusb readline`). Эти сборки собираются и запускаются, но с PSP не проверялись.
 3. **Драйвер на Windows:** устройство PSPLink — `054C 01C9` («PSP Type B»). Поставь ему драйвер libusb через [Zadig](https://zadig.akeo.ie) (Options → List All Devices, выбери `054C 01C9`, драйвер **libusb-win32**, Install Driver). Это другое устройство, не `054C 01CE` самого pspdb, поэтому драйвер WinUSB для pspdb остаётся.
 4. Запусти PSPLink на PSP, затем usbhostfs_pc на ПК. Его аргумент — папка, которую PSP видит как `host0:`. Сборка для Windows — программа Cygwin: запускай её без аргумента из этой папки или укажи папку как `/cygdrive/e/psp/host0`; путь `E:/psp/host0` не работает.
 5. `pspdb ping` показывает `link=psplink usb=psplink`. Без `--usb`/`--wifi` утилита на ПК находит PSPLink сама; `--psplink` выбирает его принудительно.
@@ -218,7 +218,7 @@ GitHub Actions (`.github/workflows/build.yml`) собирает так же в �
 |---|---|---|
 | PSP | PSP-3000 | PSP-1000, 2000, Street, Go; PS Vita (Adrenaline) |
 | Прошивка / CFW | 6.61, ARK 5.3.0 | другие версии ARK, PRO, ME, 6.60 |
-| ПК | Windows 10 (USB, Wi-Fi, PSPLink) | Windows 11, Linux, macOS (только по коду) |
+| ПК | Windows 10 (USB, Wi-Fi, PSPLink) | Windows 11, macOS; Linux: USB и PSPLink (Wi-Fi на Linux проверен из Ubuntu 24.04 в WSL: ping, shot, get, put, ls, rm, press, battery) |
 | Батарея | одна неоригинальная | штатная |
 
 Открывай issue с выводом `pspdb info`, моделью PSP, прошивкой/CFW и что делал. Поддержка — по возможности, один автор и одна PSP. Прочитай [SECURITY.md](SECURITY.md) перед использованием в чужой сети. Не связано с Sony и не одобрено ею; используй на свой риск.

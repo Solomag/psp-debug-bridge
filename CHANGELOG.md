@@ -2,6 +2,11 @@
 
 Full release notes are on the [Releases](../../releases) page. Updating: copy `SEPLUGINS/pspdb/` over the old one and reboot the PSP; take `pc/` from the same release.
 
+## 2.6.1
+- Fix: without `pyusb` the PC tool stopped with an error instead of using Wi-Fi (also on Windows). `pspdb view` without Tk now prints a clear message.
+- Checked on Linux (Ubuntu 24.04 in WSL) over Wi-Fi: ping, info, shot, get, put, ls, rm, press, battery. Linux USB and macOS are still untested.
+- CI builds PSPLink's `usbhostfs_pc` and `pspsh` for Linux and macOS (workflow "PSPLink host tools"; unmodified psplinkusb, not tried against a PSP).
+
 ## 2.6.0
 - The setup program now carries the plugin itself: one `EBOOT.PBP` is the whole install. X writes `pspdb.prx` and `pspdb_net.prx` to `ms0:/SEPLUGINS/pspdb/` (keeps an existing `pspdb.ini`), verifies them, then switches the plugin on in `PLUGINS.TXT`. A newer setup program updates the plugin.
 

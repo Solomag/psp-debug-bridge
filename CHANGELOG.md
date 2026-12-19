@@ -2,6 +2,11 @@
 
 Full release notes are on the [Releases](../../releases) page. Updating: copy `SEPLUGINS/pspdb/` over the old one and reboot the PSP; take `pc/` from the same release.
 
+## Unreleased
+- Fix: with `trace=1` PSPLink could not start (its main thread's stack did not fit in the kernel memory the trace buffer left), and pspdb then kept the USB port. The trace buffer now leaves 384 KB of kernel memory free, shrinking or going without if it must.
+- When PSPLink is launched, pspdb waits up to 30 s for PSPLink's USB module instead of 5 s, and logs why if it never appears.
+- PSPLink: the PC tool no longer assumes usbhostfs_pc's default base port. It reads `-b` from the running usbhostfs_pc, or takes `--port N` (the number given to `pspsh -p`). With several running, it uses the one whose channel port is open, or asks for `--port`.
+
 ## 2.7.0
 - Memory inspection, for comparing a game's memory layout on the PSP with an emulator's:
   - `pspdb mem [all]`: the memory partitions and every memory block in them (UID, address, size, name), with the free gaps; `pspdb mem save FILE.json` adds the threads and modules.

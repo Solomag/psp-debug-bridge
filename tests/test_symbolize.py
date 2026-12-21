@@ -1,60 +1,83 @@
-"""Offline test for `pspdb symbolize` (no PSP): python -I -X utf8 -m unittest discover tests"""
+"""Offline test for `pspdb symbolize` (no PSP): python -I -X utf8 -m unittest discover tests
+
+data/frames.elf (build: data/build-frames.sh): module_start -> outer -> middle -> leaf_crash,
+return addresses 0x88, 0x4C, 0x20 (psp-addr2line: lines 29, 21, 15), the store at 0x4."""
+import json
 import subprocess
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "pc"))
-import pspdb  # noqa: E402
+import pspsym  # noqa: E402
 
-ELF = ROOT / "tools" / "testprx" / "rctest.elf"     # PRX-linked at 0: test_thread 0x0, module_start 0x104
-LOG = """=== crash 2026-12-21 10:00:00, game NPXX00001, pspdb 1 ===
-Exception - Address error on load (code 4)
-Thread    - 0x04000001 user_main
-EPC       - 0x08804110  rctest + 0x110
-RA        - 0x08804070  rctest + 0x70
-BadVAddr  - 0x00000000
+ELF = ROOT / "tests" / "data" / "frames.elf"
+B = 0x08804000          # where the module was loaded
+
+LOG = f"""=== crash 2026-12-21 10:00:00, game NPXX00001, pspdb 1 ===
+Exception - Old crash (code 4)
+EPC       - 0x{B + 0x10:08X}  frames + 0x10
 === crash 2026-12-21 10:05:00, game NPXX00001, pspdb 2 ===
-EPC       - 0x08804010  rctest + 0x10
-RA        - 0x0880dead  other + 0x9000
+Exception - Address error on store (code 5)
+Thread    - 0x04000001 user_main
+EPC       - 0x{B + 4:08X}  frames + 0x4
+RA        - 0x{B + 0x20:08X}  frames + 0x20
+BadVAddr  - 0x00000001
+Stack 0x09FFF000: {B + 0x20:08X} DEADBEEF {B + 0x10:08X} {B + 0x4C:08X}
+Stack 0x09FFF010: 00000000 {B + 0x88:08X} 0880FFFC 00000001
 """
 
 
+def functions(crash: dict) -> list:
+    return [(f["type"], f["function"], f["function_offset"], f["line"]) for f in crash["frames"]]
+
+
 class Symbolize(unittest.TestCase):
-    def setUp(self):
-        self.syms = pspdb.elf_symbols(ELF.read_bytes())
+    def test_call_stack_with_lines(self):
+        r = pspsym.symbolize(str(ELF), LOG)
+        self.assertEqual(len(r["crashes"]), 1)              # the latest one
+        c = r["crashes"][0]
+        self.assertEqual((c["module"], c["base"]), ("frames", f"0x{B:08X}"))
+        self.assertEqual(functions(c), [
+            ("epc", "leaf_crash", 4, c["frames"][0]["line"]),
+            ("ra", "middle", 0x10, 15),             # line of the call, not of the next one
+            ("stack", "outer", 0x10, 21),           # the RA copy, junk and 0x10 (no call) skipped
+            ("stack", "module_start", 0x20, 29),
+        ])
+        self.assertTrue(c["frames"][0]["file"].endswith("frames.c"))
 
-    def test_lookup(self):
-        self.assertEqual(pspdb.sym_lookup(self.syms, 0x110), "module_start + 0xC")
-        self.assertEqual(pspdb.sym_lookup(self.syms, 0x104), "module_start")
-        self.assertIsNone(pspdb.sym_lookup(self.syms, 0x9000000))
+    def test_every_crash_and_text(self):
+        r = pspsym.symbolize(str(ELF), LOG, every=True)
+        self.assertEqual([c["frames"][0]["function"] for c in r["crashes"]], ["middle", "leaf_crash"])
+        text = "\n".join(pspsym.render(r))
+        self.assertIn("leaf_crash + 0x4  at frames.c:", text)
+        self.assertIn("frames + 0x88", text)
 
-    def test_latest_crash_only(self):
-        out = "\n".join(pspdb.symbolize_text(LOG.split("=== crash")[-1], self.syms))
-        self.assertIn("->  test_thread + 0x10", out)
-        self.assertIn("no symbol", out)             # RA in another module, far outside the ELF
+    def test_other_module(self):
+        log = f"EPC       - 0x88000123  sceKernel + 0x123\nRA        - 0x{B + 0x20:08X}  frames + 0x20\n"
+        c = pspsym.symbolize(str(ELF), log)["crashes"][0]
+        self.assertEqual([f["function"] for f in c["frames"]], [None, "middle"])
+        self.assertEqual(c["base"], f"0x{B:08X}")           # taken from RA
 
-    def test_both_crashes(self):
-        out = "\n".join(pspdb.symbolize_text(LOG, self.syms))
-        self.assertIn("->  module_start + 0xC", out)
-        self.assertIn("->  log_line + 0x4", out)
-
-    def test_cli_offline(self):
-        log = Path(__file__).with_name("_crash.tmp")
-        log.write_text(LOG, "utf-8")
-        try:
-            r = subprocess.run([sys.executable, "-I", "-X", "utf8", str(ROOT / "pc" / "pspdb.py"),
-                                "symbolize", str(ELF), str(log)], capture_output=True, text=True)
-        finally:
-            log.unlink()
+    def test_cli(self):
+        with tempfile.TemporaryDirectory() as d:
+            log = Path(d) / "crash.log"
+            log.write_text(LOG, "utf-8")
+            cmd = [sys.executable, "-I", "-X", "utf8", str(ROOT / "pc" / "pspdb.py"),
+                   "symbolize", str(ELF), str(log), "--json"]
+            r = subprocess.run(cmd, capture_output=True, text=True)
         self.assertEqual(r.returncode, 0, r.stderr)
-        self.assertIn("test_thread + 0x10", r.stdout)       # latest crash is the default
-        self.assertNotIn("module_start + 0xC", r.stdout)
+        out = json.loads(r.stdout)
+        self.assertEqual((out["format"], out["has_lines"]), (1, True))
+        self.assertEqual(out["crashes"][0]["frames"][3]["function"], "module_start")
 
-    def test_not_elf(self):
-        with self.assertRaises(pspdb.PspError):
-            pspdb.elf_symbols(b"PBP\0" + b"\0" * 64)
+    def test_bad_input(self):
+        with self.assertRaises(pspsym.SymError):
+            pspsym.Elf(b"PBP\0" + b"\0" * 64)
+        with self.assertRaises(pspsym.SymError):
+            pspsym.symbolize(str(ELF), "no crashes here\n")
 
 
 if __name__ == "__main__":

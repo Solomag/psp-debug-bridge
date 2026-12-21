@@ -86,6 +86,21 @@ static void where(unsigned int addr, char *out, int max)
     }
 }
 
+/* bytes of RAM from a stack pointer to the end of its memory, 0 = not a stack address */
+static unsigned int stack_room(unsigned int sp)
+{
+    unsigned int a = sp & 0x1FFFFFFF;       /* drop the kernel / uncached bits */
+    if (sp & 3)
+        return 0;
+    if (a >= 0x08000000 && a < 0x0A000000)  /* RAM, the 32 MB every model has */
+        return 0x0A000000 - a;
+    if (a >= 0x0A000000 && a < 0x0C000000)  /* the upper 32 MB of later models */
+        return 0x0C000000 - a;
+    if (a >= 0x00010000 && a < 0x00014000)  /* scratchpad */
+        return 0x00014000 - a;
+    return 0;
+}
+
 static void write_crash(const crash_ctx *c, SceUID thid)
 {
     char path[160], at[64], clock[24];
@@ -134,6 +149,15 @@ static void write_crash(const crash_ctx *c, SceUID thid)
         write_line(fd, "%s:0x%08X %s:0x%08X %s:0x%08X %s:0x%08X",
                    s_reg[i], c->r[i], s_reg[i + 1], c->r[i + 1],
                    s_reg[i + 2], c->r[i + 2], s_reg[i + 3], c->r[i + 3]);
+    /* the top of the stack, for `pspdb symbolize` to find the callers; only from RAM (a wild
+     * sp must not crash the handler). 256 words, 4 a line. */
+    unsigned int sp = c->r[29], left = stack_room(sp);
+    if (left > 256 * 4)
+        left = 256 * 4;
+    for (; left >= 16; sp += 16, left -= 16) {
+        const unsigned int *w = (const unsigned int *)sp;
+        write_line(fd, "Stack 0x%08X: %08X %08X %08X %08X", sp, w[0], w[1], w[2], w[3]);
+    }
     sceIoWrite(fd, "\r\n", 2);
     sceIoClose(fd);
 }

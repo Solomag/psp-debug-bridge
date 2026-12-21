@@ -4,7 +4,8 @@ Full release notes are on the [Releases](../../releases) page. Updating: copy `S
 
 ## 2.8.0 (not released yet)
 - Fix: with `usb=1` the debug link held the USB port and the Camera app (Go!Cam) crashed. The link now steps aside while the camera's USB drivers (`sceUSB_Acc_Driver`, `sceUSBCam_Driver`, GPS) are loaded and comes back after; `ping` shows `usb=accessory`. Builds, not tried on a PSP yet. Over Wi-Fi nothing changes.
-- `pspdb symbolize ELF [LOG]`: turns the EPC and RA of a crash (`pspdb crash`, or a saved crash.log; `-` = stdin) into `function + offset` using the symbols of your unstripped ELF. Offline, no gdb or PSPLink. Latest crash only. PC tool only: the plugin is unchanged.
+- `pspdb symbolize ELF [LOG]`: a crash (`pspdb crash`, or a saved crash.log; `-` = stdin) as a call stack with `function + offset` and, for an ELF built with `-g`, `file:line`: EPC, RA and the return addresses on the stack. `--json` for tools, `--all` for every crash. Offline, no gdb, PSPLink or binutils. New file `pc/pspsym.py`.
+- The crash log now ends with up to 1 KB of the crashed thread's stack (`Stack ...` lines). Not tried on a PSP yet.
 
 ## 2.7.0
 - Memory inspection, for comparing a game's memory layout on the PSP with an emulator's:

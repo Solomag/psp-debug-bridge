@@ -17,6 +17,10 @@ Usage (python -X utf8 pspdb.py ...):
   pspdb log [N]                 last N lines of the plugin log (default 40)
   pspdb crash [all|clear]       crash log: the latest crash (cause, EPC, registers, module + offset),
                                 all of them, or delete the log
+  pspdb test SCENARIO           run a scenario (script commands + expect REF.png / timeout / elf), compare
+                                screenshots, print the call stack of a crash; exit code 0 passed, 1 failed,
+                                2 crashed, 3 timeout, 4 could not start. --update saves the reference
+                                pictures; --elf, --out, --timeout
   pspdb symbolize ELF [LOG]     crash log -> call stack with functions and source lines (ELF built with -g):
                                 EPC, RA and the return addresses found on the stack, latest crash
                                 (--all: every one). LOG = a saved crash.log, or - for stdin; without LOG
@@ -1521,6 +1525,10 @@ def make_parser() -> argparse.ArgumentParser:
     ap.add_argument("--json", action="store_true", help="symbolize: machine-readable output")
     ap.add_argument("--all", action="store_true", help="symbolize: every crash in the log")
     ap.add_argument("--module", default="", help="symbolize: the module your ELF is")
+    ap.add_argument("--elf", help="test: your unstripped ELF, for the call stack of a crash")
+    ap.add_argument("--out", help="test: folder for result.json and pictures (default test-out/NAME)")
+    ap.add_argument("--timeout", type=float, help="test: seconds for the whole test")
+    ap.add_argument("--update", action="store_true", help="test: save the screen as the reference pictures")
     ap.add_argument("cmd")
     ap.add_argument("args", nargs="*")
     return ap
@@ -1559,14 +1567,67 @@ def script_lines(text: str) -> list[tuple[int, list[str]]]:
     return out
 
 
+def run_line(p: "Psp", words: list[str], ms: int) -> None:
+    """one line of a script or test scenario: a pspdb command"""
+    try:
+        o = make_parser().parse_args(["--ms", str(ms), *words])
+    except SystemExit:
+        raise PspError("cannot parse the line")
+    if o.ip or o.link != "auto" or o.host0:
+        raise PspError("--ip/--usb/--wifi/--psplink/--host0 are not allowed inside a script "
+                       "(give them to pspdb itself)")
+    if o.cmd in ("script", "find", "test", "symbolize"):
+        raise PspError(f"{o.cmd} cannot run inside a script")
+    try:
+        rc = command(p, o.cmd, o.args, o.ms)
+    except (OSError, ValueError, struct.error, zlib.error) as e:
+        p.close()
+        raise PspError(str(e))
+    if rc:
+        raise PspError(f"unknown command {o.cmd!r}")
+
+
+def run_test(o: argparse.Namespace) -> int:
+    """pspdb test SCENARIO: see pc/psptest.py for the scenario and the exit codes"""
+    here = str(Path(__file__).resolve().parent)     # python -I leaves it out of sys.path
+    if here not in sys.path:
+        sys.path.append(here)
+    import pspsym
+    import psptest
+    if len(o.args) != 1:
+        print("error: usage: pspdb test SCENARIO", file=sys.stderr)
+        return psptest.SETUP
+    scenario = Path(o.args[0])
+    psp = Psp(o.ip, o.link)
+    try:
+        lines = script_lines(scenario.read_text(encoding="utf-8-sig"))
+        out = Path(o.out) if o.out else Path("test-out") / scenario.stem
+        test = psptest.Test(scenario, lines, psp, lambda words: run_line(psp, words, o.ms), png,
+                            lambda elf, text: pspsym.symbolize(elf, text, o.module), out,
+                            update=o.update, timeout=o.timeout, elf=o.elf)
+        code = test.run(watchdog=True)
+    except (psptest.ScenarioError, PspError, OSError, ValueError) as e:
+        print(f"error: {e}", file=sys.stderr)
+        return psptest.SETUP
+    finally:
+        psp.close()
+    if test.crash:
+        if "stack" in test.crash:
+            print("\n".join(pspsym.render(test.crash["stack"])))
+        else:
+            print(test.crash["log"])
+            print(test.crash.get("symbolize_error") or "(give the scenario `elf PATH` for function names)")
+    error = test.result["error"]
+    print(f"test {test.result['result'].upper()}{': ' + error if error else ''}  ({out / 'result.json'})")
+    return code
+
+
 def run_script(p: "Psp", path: Path, ms: int) -> None:
     try:
         text = path.read_text(encoding="utf-8-sig")
     except OSError as e:
         raise PspError(f"cannot read script {path}: {e}")
     lines = script_lines(text)
-    ap = make_parser()
-    ap.set_defaults(ms=ms)
     t0 = time.monotonic()
     for no, words in lines:
         where = f"{path.name}:{no}"
@@ -1581,22 +1642,9 @@ def run_script(p: "Psp", path: Path, ms: int) -> None:
             time.sleep(max(0.0, sec))
             continue
         try:
-            o = ap.parse_args(words)
-        except SystemExit:
-            raise PspError(f"{where}: cannot parse the line")
-        if o.ip or o.link != "auto" or o.host0:
-            raise PspError(f"{where}: --ip/--usb/--wifi/--psplink/--host0 are not allowed inside a script (give them to pspdb script)")
-        if o.cmd in ("script", "find"):
-            raise PspError(f"{where}: {o.cmd} cannot run inside a script")
-        try:
-            rc = command(p, o.cmd, o.args, o.ms)
+            run_line(p, words, ms)
         except PspError as e:
             raise PspError(f"{where}: {e}")
-        except (OSError, ValueError, struct.error, zlib.error) as e:
-            p.close()
-            raise PspError(f"{where}: {e}")
-        if rc:
-            raise PspError(f"{where}: unknown command {o.cmd!r}")
     print(f"script done: {len(lines)} commands, {time.monotonic() - t0:.1f} s")
 
 
@@ -1950,6 +1998,8 @@ def main(argv: list[str]) -> int:
 
     if o.host0:
         os.environ["PSPDB_HOST0"] = o.host0
+    if o.cmd == "test":
+        return run_test(o)
     p = Psp(o.ip, o.link)
     try:
         if command(p, o.cmd, o.args, o.ms) == 2:

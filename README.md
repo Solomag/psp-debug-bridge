@@ -198,6 +198,24 @@ python pc/pspdb.py script test_myplugin.txt
 
 Each line is one `pspdb` command without the `pspdb`. Text after `#` is a comment. `sleep N` pauses for N seconds. The script stops at the first command that fails and exits with code 1, so a CI job sees the failure. A line can carry its own `--ms`, for example `press x --ms 100`. The link and address come from `pspdb --usb/--wifi/--psplink/--ip/--host0 ... script`. Then look at the screenshot and the log, or let the agent look at them, and fix the plugin for the next round.
 
+## Testing homebrew
+
+`pspdb test scenario.txt` runs your program on the PSP, checks the screen and returns an exit code: 0 passed, 1 failed (screen or command), 2 a program crashed (with the call stack), 3 timed out, 4 could not start. The plugin must already answer when the test begins.
+
+```
+elf ../build/app.elf      # for the call stack of a crash (build with -g)
+timeout 300               # seconds for the whole test
+run ms0:/PSP/GAME/app/EBOOT.PBP
+wait
+sleep 15                  # let the network and your program come up
+expect ref/menu.png
+press x
+expect ref/level.png max=2 ignore=0,0,80,12    # up to 2 % may differ; skip an FPS counter
+exit
+```
+
+`pspdb test scenario.txt --update` saves what is on the screen as the reference pictures; look at them before you trust them. `expect` takes `tolerance=16` (per colour channel), `max=0.5` (% of the pixels), `within=10` (seconds to keep trying), `ignore=x,y,w,h`. Every other line is a `pspdb` command. Results go to `test-out/scenario/` (`--out`): `result.json`, and for a failed picture `*.actual.png` and `*.diff.png` (differences in red).
+
 ## Build
 
 You need [PSPDEV](https://pspdev.github.io); built with release v20261203, whose SDK has the ARK `systemctrl` headers and libraries.

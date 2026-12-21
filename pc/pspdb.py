@@ -17,6 +17,9 @@ Usage (python -X utf8 pspdb.py ...):
   pspdb log [N]                 last N lines of the plugin log (default 40)
   pspdb crash [all|clear]       crash log: the latest crash (cause, EPC, registers, module + offset),
                                 all of them, or delete the log
+  pspdb symbolize ELF [LOG]     crash log -> function names: EPC and RA of each crash looked up in the
+                                symbols of your unstripped ELF (LOG = a saved crash.log, or - for stdin;
+                                without LOG the latest crash is read from the PSP). No gdb or PSPLink.
   pspdb put folder PSP_DIR      copy a whole folder (PSP_DIR is created; same-size files skipped)
   pspdb mkdir PSP_DIR           create a folder (and its parents)
   pspdb info                    battery, clocks, firmware/ARK, free space
@@ -1490,6 +1493,86 @@ def press_or_home(p: "Psp", mask: int, ms: int) -> None:
         p.input(mask, ms)
 
 
+def elf_symbols(data: bytes) -> list[tuple[int, int, str]]:
+    """Function symbols (addr, size, name) of a 32-bit little-endian ELF, sorted by address."""
+    if data[:4] != b"\x7fELF" or data[4] != 1 or data[5] != 1:
+        raise PspError("not a 32-bit little-endian ELF (pass the unstripped .elf, not EBOOT.PBP or .prx)")
+    shoff, = struct.unpack_from("<I", data, 32)
+    shentsize, shnum = struct.unpack_from("<HH", data, 46)
+    secs = [struct.unpack_from("<10I", data, shoff + i * shentsize) for i in range(shnum)]
+    out: list[tuple[int, int, str]] = []
+    for sh in secs:
+        if sh[1] != 2:              # SHT_SYMTAB
+            continue
+        strtab = secs[sh[6]]
+        for off in range(sh[4], sh[4] + sh[5], 16):
+            n, value, size, info, _o, shndx = struct.unpack_from("<IIIBBH", data, off)
+            if info & 15 not in (0, 2) or not n or not 0 < shndx < len(secs):   # NOTYPE or FUNC, defined, named
+                continue
+            if not secs[shndx][2] & 4:      # SHF_EXECINSTR: skips _gp, data and bss symbols
+                continue
+            a = strtab[4] + n
+            name = data[a:data.index(b"\0", a)].decode("utf-8", "replace")
+            if name.startswith("$") or name.startswith(".L"):
+                continue
+            out.append((value, size, name))
+    out.sort()
+    return out
+
+
+def sym_lookup(syms: list[tuple[int, int, str]], addr: int) -> str | None:
+    """'name + 0xoff' for the symbol holding addr (sized symbols must cover it), else None."""
+    import bisect
+    i = bisect.bisect_right(syms, (addr, 0x7FFFFFFF, "")) - 1
+    while i >= 0:
+        value, size, name = syms[i]
+        if size and addr >= value + size:
+            i -= 1
+            if addr - value > 0x10000:      # nothing near
+                return None
+            continue
+        off = addr - value
+        if off > (0x10000 if size else 0x400):      # a symbol without size (asm label, _ftext): near only
+            i -= 1
+            continue
+        return f"{name} + 0x{off:X}" if off else name
+    return None
+
+
+_CRASH_ADDR = re.compile(r"^(EPC|RA)\s+- 0x([0-9A-Fa-f]{8})\s*(.*)$")
+_MOD_OFF = re.compile(r"(\S+) \+ 0x([0-9A-Fa-f]+)\s*$")
+
+
+def symbolize_text(text: str, syms: list[tuple[int, int, str]], module: str = "") -> list[str]:
+    """The crash log with a '  ->  function + off' added to each EPC / RA line.
+    For each address it tries the module offset ("mod + 0x..." in the log; PRX symbols start at 0)
+    and the absolute address (fixed-address ELF); module limits the offset to that module name."""
+    out = []
+    for line in text.splitlines():
+        out.append(line)
+        m = _CRASH_ADDR.match(line.strip())
+        if not m:
+            continue
+        cands = []
+        mo = _MOD_OFF.search(m.group(3))
+        if mo and (not module or mo.group(1).lower() == module.lower()):
+            cands.append(int(mo.group(2), 16))
+        cands.append(int(m.group(2), 16) & 0x1FFFFFFF)
+        hit = next((r for r in (sym_lookup(syms, a) for a in cands) if r), None)
+        out.append(f"{'':11}->  {hit or 'no symbol (stripped ELF, other module, or wrong build?)'}")
+    return out
+
+
+def symbolize(elf: str, log: str | None, module: str = "") -> list[str]:
+    syms = elf_symbols(Path(elf).read_bytes())
+    if not syms:
+        raise PspError(f"{elf} has no symbols (stripped?)")
+    text = sys.stdin.read() if log == "-" else Path(log).read_text("utf-8", "replace")
+    if "=== crash" in text:
+        text = text if "all" in module.split(",") else "=== crash" + text.rsplit("=== crash", 1)[1]
+    return symbolize_text(text, syms, "" if module == "all" else module)
+
+
 def make_parser() -> argparse.ArgumentParser:
     ap = argparse.ArgumentParser(prog="pspdb", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--ip")
@@ -1697,6 +1780,14 @@ def command(p: "Psp", cmd: str, args: list[str], ms: int) -> int:
             if what == "last" and "=== crash" in text:
                 text = "=== crash" + text.rsplit("=== crash", 1)[1]
             print(text)
+    elif cmd == "symbolize":
+        if len(args) != 1:
+            raise PspError("usage: pspdb symbolize ELF [LOG]")
+        import tempfile
+        with tempfile.TemporaryDirectory() as d:
+            tmp = Path(d) / "crash.log"
+            tmp.write_bytes(p.get_file(CRASH_LOG))
+            print("\n".join(symbolize(args[0], str(tmp))))
     elif cmd == "ls":
         if len(args) != 1:
             raise PspError("usage: pspdb ls PSP_DIR")
@@ -1904,6 +1995,14 @@ def main(argv: list[str]) -> int:
         for ip, info in hits:
             print(ip, info)
         save_ip(hits[0][0])
+        return 0
+
+    if o.cmd == "symbolize" and len(o.args) == 2:       # offline: no PSP needed
+        try:
+            print("\n".join(symbolize(o.args[0], o.args[1])))
+        except (PspError, OSError) as e:
+            print(f"error: {e}", file=sys.stderr)
+            return 1
         return 0
 
     if o.host0:

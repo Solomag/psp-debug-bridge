@@ -2,6 +2,9 @@
 
 Full release notes are on the [Releases](../../releases) page. Updating: copy `SEPLUGINS/pspdb/` over the old one and reboot the PSP; take `pc/` from the same release.
 
+## 2.8.0 (not released yet)
+- `pspdb symbolize ELF [LOG]`: turns the EPC and RA of a crash (`pspdb crash`, or a saved crash.log; `-` = stdin) into `function + offset` using the symbols of your unstripped ELF. Offline, no gdb or PSPLink. Latest crash only. PC tool only: the plugin is unchanged.
+
 ## 2.7.0
 - Memory inspection, for comparing a game's memory layout on the PSP with an emulator's:
   - `pspdb mem [all]`: the memory partitions and every memory block in them (UID, address, size, name), with the free gaps; `pspdb mem save FILE.json` adds the threads and modules.

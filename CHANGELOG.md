@@ -3,6 +3,7 @@
 Full release notes are on the [Releases](../../releases) page. Updating: copy `SEPLUGINS/pspdb/` over the old one and reboot the PSP; take `pc/` from the same release.
 
 ## 2.8.0 (not released yet)
+- Fix: with `usb=1` the debug link held the USB port and the Camera app (Go!Cam) crashed. The link now steps aside while the camera's USB drivers (`sceUSB_Acc_Driver`, `sceUSBCam_Driver`, GPS) are loaded and comes back after; `ping` shows `usb=accessory`. Builds, not tried on a PSP yet. Over Wi-Fi nothing changes.
 - `pspdb symbolize ELF [LOG]`: turns the EPC and RA of a crash (`pspdb crash`, or a saved crash.log; `-` = stdin) into `function + offset` using the symbols of your unstripped ELF. Offline, no gdb or PSPLink. Latest crash only. PC tool only: the plugin is unchanged.
 
 ## 2.7.0

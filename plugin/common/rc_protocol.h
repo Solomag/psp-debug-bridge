@@ -270,11 +270,12 @@ enum {
     RC_USBST_XMB_CONN,  /* the XMB's own USB Connection */
     RC_USBST_SYSTEM,    /* pspdb could not take the port back from the XMB's USB Connection */
     RC_USBST_PSPLINK,   /* PSPLink has the port: pspdb uses its channel (PSPLINK_* below) */
+    RC_USBST_ACCESSORY, /* a USB accessory app (Go!Cam "Camera") has the port: pspdb steps aside */
 };
 
 static inline const char *rc_usb_state_name(int st)
 {
-    static const char *const n[] = { "off", "no_cable", "cable", "pc", "storage", "xmb_usb_connection", "system", "psplink" };
+    static const char *const n[] = { "off", "no_cable", "cable", "pc", "storage", "xmb_usb_connection", "system", "psplink", "accessory" };
     return st >= 0 && st < (int)(sizeof(n) / sizeof(n[0])) ? n[st] : "?";
 }
 

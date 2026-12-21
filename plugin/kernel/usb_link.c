@@ -59,9 +59,23 @@ static int xmb_screen(void)
     return sceKernelFindModuleByName("sceUSB_Stor_Boot_Driver") != NULL;
 }
 
+/*
+ * The Camera app (Go!Cam) loads sceUSB_Acc_Driver and sceUSBCam_Driver, which need the
+ * USB stack for themselves: with our device on the bus the app dies (Bus error in
+ * ScePafJob). Same for the GPS accessory driver. While any of them is loaded we step aside.
+ */
+static int usb_accessory(void)
+{
+    static const char *const mods[] = { "sceUSB_Acc_Driver", "sceUSBCam_Driver", "sceUSBGps_Driver" };
+    unsigned int i;
+    for (i = 0; i < sizeof(mods) / sizeof(mods[0]); i++)
+        if (sceKernelFindModuleByName(mods[i])) return 1;
+    return 0;
+}
+
 static int xmb_conn(void)
 {
-    return !s_kept && xmb_storage();
+    return usb_accessory() || (!s_kept && xmb_storage());
 }
 
 /* what rcStatus() reports: RC_USBST_* */
@@ -546,6 +560,21 @@ static int usb_thread(SceSize args, void *argp)
             }
             sceKernelDelayThread(500 * 1000);
             continue;
+        }
+        if (usb_accessory()) {
+            /* Go!Cam and friends: the port is theirs until their modules are unloaded */
+            if (s_aside != RC_USBST_ACCESSORY) {
+                log_msg("usb: an accessory driver (Camera) is loaded, the debug link steps aside");
+                usb_link_down();
+                s_aside = RC_USBST_ACCESSORY;
+                on_line = 0;
+            }
+            sceKernelDelayThread(500 * 1000);
+            continue;
+        }
+        if (s_aside == RC_USBST_ACCESSORY) {
+            s_aside = 0;
+            log_msg("usb: the accessory driver is gone, debug link %X", usb_link_up());
         }
         if (s_kept && !xmb_screen()) s_kept = 0;    /* the XMB's screen closed */
         if (s_kept) {

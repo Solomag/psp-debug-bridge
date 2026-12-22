@@ -788,9 +788,14 @@ static int h_unload_module(SceUID modid) { return uid_call(o_unload_module, RC_E
 
 static STMOD_HANDLER s_prev_start;
 
+static int psplink_name(const char *name);
+static void trace_give_way(void);
+
 static int on_module_start(SceModule *mod)
 {
     TrCall c;
+    if (mod && psplink_name(mod->modname))
+        trace_give_way();   /* before PSPLink allocates */
     if (mod && tr_enter(&c, 0))
         tr_put(&c, RC_EV_MODULE_START, mod->modid, mod->mem_id, mod->text_size, mod->data_size + mod->bss_size,
                0, mod->text_addr, mod->text_size + mod->data_size + mod->bss_size, mod->modname);
@@ -928,21 +933,45 @@ static int trace_install(void)
 }
 
 /*
- * Kernel memory the trace leaves free. A program started after us needs some:
- * PSPLink's main thread alone has a 64 KB kernel stack, and without it PSPLink
- * loads nothing (no USBHostFS) and says nothing.
+ * Kernel memory the trace leaves free. A program started after us needs some,
+ * PSPLink much more: its main thread alone has a 64 KB kernel stack, and without
+ * it PSPLink loads nothing (no USBHostFS) and says nothing.
  */
-#define TRACE_KEEP_FREE (384 * 1024)
+#define TRACE_KEEP_FREE    (128 * 1024)
+#define TRACE_KEEP_PSPLINK (384 * 1024)
+
+static const char *const s_psplink_mods[] = { "PSPLINKLOADER", "PSPLINK", "USBHostFS" };
+#define PSPLINK_N ((int)(sizeof(s_psplink_mods) / sizeof(s_psplink_mods[0])))
+static int s_tr_kb, s_tr_for_psplink;   /* the size asked for; the buffer leaves PSPLink its memory */
+
+static int psplink_name(const char *name)
+{
+    int i;
+    for (i = 0; i < PSPLINK_N; i++)
+        if (!strcmp(name, s_psplink_mods[i])) return 1;
+    return 0;
+}
+
+static int psplink_loaded(void)
+{
+    int i;
+    for (i = 0; i < PSPLINK_N; i++)
+        if (sceKernelFindModuleByName(s_psplink_mods[i])) return 1;
+    return 0;
+}
 
 /* the buffer, in kernel memory; smaller if that much is not free */
-static int trace_alloc(int kb)
+static int trace_alloc(int kb, int psplink)
 {
     if (s_tr)
         return 0;
     if (kb < 16) kb = 16;
+    s_tr_kb = kb;
+    s_tr_for_psplink = psplink;
+    int keep = psplink ? TRACE_KEEP_PSPLINK : TRACE_KEEP_FREE;
     SceSize fr = sceKernelPartitionMaxFreeMemSize(PSP_MEMORY_PARTITION_KERNEL);
     for (; kb >= 16; kb /= 2) {
-        if (kb * 1024 + TRACE_KEEP_FREE > fr)
+        if (kb * 1024 + keep > fr)
             continue;
         SceUID m = sceKernelAllocPartitionMemory(PSP_MEMORY_PARTITION_KERNEL, "pspdb_trace", PSP_SMEM_High,
                                                  kb * 1024, NULL);
@@ -955,14 +984,45 @@ static int trace_alloc(int kb)
         }
     }
     log_msg("trace: no kernel memory for the buffer (%d KB free, %d KB kept for others)",
-            (int)(fr / 1024), TRACE_KEEP_FREE / 1024);
+            (int)(fr / 1024), keep / 1024);
     return -1;
+}
+
+/*
+ * PSPLink starts and the buffer was sized without it: give the memory back.
+ * The records start over in a smaller buffer (or stop if none fits).
+ */
+static void trace_give_way(void)
+{
+    if (!s_tr || s_tr_for_psplink)
+        return;
+    if (sceKernelPartitionMaxFreeMemSize(PSP_MEMORY_PARTITION_KERNEL) >= TRACE_KEEP_PSPLINK) {
+        s_tr_for_psplink = 1;   /* it has room: what it takes from now on is not our concern */
+        return;
+    }
+    int armed = s_tr_armed;
+    s_tr_armed = 0;
+    int intr = pspSdkDisableInterrupts();
+    s_tr = NULL;
+    s_tr_cap = s_tr_count = s_tr_dropped = 0;
+    pspSdkEnableInterrupts(intr);
+    sceKernelFreePartitionMemory(s_tr_mem);
+    s_tr_mem = -1;
+    log_msg("trace: PSPLink starts, the buffer makes room for it (the records start over)");
+    /*
+     * PSPLink has loaded part of itself by now, maybe right below our buffer, so the
+     * largest free block can be no bigger than what we just gave back: a small buffer
+     * with the usual margin still leaves PSPLink its 64 KB stack and more.
+     */
+    if (trace_alloc(s_tr_kb < 64 ? s_tr_kb : 64, 0) == 0)
+        s_tr_armed = armed;
+    s_tr_for_psplink = 1;   /* once */
 }
 
 /* module_start with trace=1: hooks and buffer before the game loads */
 void trace_boot(int kb)
 {
-    if (trace_alloc(kb) < 0 || trace_install() <= 0)
+    if (trace_alloc(kb, psplink_loaded()) < 0 || trace_install() <= 0)
         return;
     s_tr_armed = 1;
 }
@@ -985,7 +1045,7 @@ int rcTrace(int op, int arg, void *dst, int max)
         memcpy(dst, &st, sizeof(st));
         ret = sizeof(st);
     } else if (op == RC_TRACE_START) {
-        if (trace_alloc(arg > 0 ? arg : 256) < 0) { ret = -2; goto out; }
+        if (trace_alloc(arg > 0 ? arg : 256, psplink_loaded()) < 0) { ret = -2; goto out; }
         if (trace_install() <= 0) { ret = -3; goto out; }
         int intr = pspSdkDisableInterrupts();
         s_tr_count = s_tr_dropped = 0;
@@ -997,11 +1057,12 @@ int rcTrace(int op, int arg, void *dst, int max)
     } else if (op == RC_TRACE_READ) {
         u32 first = arg, n, k;
         if (max <= 0 || !caller_buf_ok(k1, dst, max)) { ret = -1; goto out; }
-        n = s_tr_count;     /* records below the count are complete: copy them as they are */
-        if (first >= n) { ret = 0; goto out; }
-        k = (u32)max / sizeof(rc_trace_rec);
-        if (k > n - first) k = n - first;
-        memcpy(dst, s_tr + first, k * sizeof(rc_trace_rec));
+        int intr = pspSdkDisableInterrupts();   /* trace_give_way frees the buffer */
+        n = s_tr ? s_tr_count : 0;  /* records below the count are complete: copy them as they are */
+        k = first < n ? (u32)max / sizeof(rc_trace_rec) : 0;
+        if (k && k > n - first) k = n - first;
+        if (k) memcpy(dst, s_tr + first, k * sizeof(rc_trace_rec));
+        pspSdkEnableInterrupts(intr);
         ret = k * sizeof(rc_trace_rec);
     } else {
         ret = -1;

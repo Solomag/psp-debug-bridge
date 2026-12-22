@@ -530,10 +530,21 @@ static int usb_thread(SceSize args, void *argp)
         sceKernelDelayThread(2 * 1000 * 1000);
     } else {
         sceKernelDelayThread(1000 * 1000);
-        /* PSPLink's loader is up: its USB module comes in a moment, leave the port to it */
-        for (i = 0; i < 50 && !pl_present()
-                    && (sceKernelFindModuleByName("PSPLINKLOADER") || sceKernelFindModuleByName("PSPLINK")); i++)
+        /*
+         * PSPLink's loader is up: its USB module comes in a moment, leave the port to it.
+         * If it never comes (PSPLink failed early), take the port after 30 s so the PSP
+         * stays reachable; PSPLink still gets it back if its USB module loads later.
+         */
+        for (i = 0; !pl_present()
+                    && (sceKernelFindModuleByName("PSPLINKLOADER") || sceKernelFindModuleByName("PSPLINK")); i++) {
+            if (i == 300) {
+                log_msg("psplink: PSPLink is loaded but its USB module (USBHostFS) has not appeared in 30 s; "
+                        "kernel memory free %d KB. Our USB device starts instead",
+                        (int)(sceKernelPartitionMaxFreeMemSize(PSP_MEMORY_PARTITION_KERNEL) / 1024));
+                break;
+            }
             sceKernelDelayThread(100 * 1000);
+        }
     }
     for (i = 0; i < 15 && !pl_present(); i++) {
         r = usb_start();

@@ -63,11 +63,14 @@ Options: --usb / --wifi / --psplink (default: USB if the PSP is plugged in, else
          PSPLink's usbhostfs_pc if it runs on this PC, else Wi-Fi),
          --ip A.B.C.D (else PSP_IP env, else last known address, else discovery),
          --host0 DIR (PSPLink: usbhostfs_pc's root folder, for fast put; else found by itself),
+         --port N (PSPLink: usbhostfs_pc's base port, the number given to its -b and to
+         pspsh -p; else read from the running usbhostfs_pc, else 10000),
          --ms N (press length, default 300).
 USB needs: pip install pyusb libusb-package, and the WinUSB driver for
 054C:01CE installed once with Zadig (Windows).
 PSPLink: with PSPLink loaded on the PSP, the plugin uses its USB connection (channel 7:
-TCP port 10007 of usbhostfs_pc on this PC; PSPDB_PSPLINK_PORT env to change).
+TCP port base + 7 of usbhostfs_pc on this PC, 10007 by default; PSPDB_PSPLINK_PORT env
+gives the whole port).
 Buttons: x o s t (or cross circle square triangle, ✕ ○ □ △), l r start select,
          up down left right, home, note, screen, volup voldown.
 """
@@ -114,7 +117,8 @@ USB_VID, USB_PID = 0x054C, 0x01CE
 USB_EP_IN, USB_EP_OUT, USB_PACKET = 0x81, 0x02, 64
 USB_REQ_RESET, USB_RESET_ACK = 1, -30
 USB_WRITE_PIECE = 64 * 1024
-PSPLINK_PORT = 10000 + 7          # usbhostfs_pc: channel N is TCP port 10000 + N
+PSPLINK_BASE = 10000              # usbhostfs_pc's default base port (its -b); pspsh is on the base
+PSPLINK_CHANNEL = 7               # usbhostfs_pc: channel N is TCP port base + N
 PUT_ACK = -31
 # PSPLink: the PSP keeps what the PC sends in a 4 KB buffer and drops what does not fit,
 # so a file goes in windows, each acknowledged; this many bytes at most are unacknowledged
@@ -283,20 +287,139 @@ class TcpLink:
         self.sock.close()
 
 
-def psplink_port() -> int:
+def windows_has_process(prefix: str) -> bool:
+    """A quick look for a program by name (milliseconds; asking PowerShell takes over a
+    second). True when the list cannot be read: then PowerShell is asked anyway."""
     try:
-        return int(os.environ.get("PSPDB_PSPLINK_PORT", PSPLINK_PORT))
-    except ValueError:
-        return PSPLINK_PORT
+        import ctypes
+        from ctypes import wintypes
+
+        class Entry(ctypes.Structure):
+            _fields_ = [("dwSize", wintypes.DWORD), ("cntUsage", wintypes.DWORD),
+                        ("th32ProcessID", wintypes.DWORD), ("th32DefaultHeapID", ctypes.c_size_t),
+                        ("th32ModuleID", wintypes.DWORD), ("cntThreads", wintypes.DWORD),
+                        ("th32ParentProcessID", wintypes.DWORD), ("pcPriClassBase", wintypes.LONG),
+                        ("dwFlags", wintypes.DWORD), ("szExeFile", wintypes.WCHAR * 260)]
+
+        k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        k32.CreateToolhelp32Snapshot.restype = wintypes.HANDLE
+        k32.CreateToolhelp32Snapshot.argtypes = [wintypes.DWORD, wintypes.DWORD]
+        for name in ("Process32FirstW", "Process32NextW"):
+            getattr(k32, name).argtypes = [wintypes.HANDLE, ctypes.POINTER(Entry)]
+        k32.CloseHandle.argtypes = [wintypes.HANDLE]
+        snap = k32.CreateToolhelp32Snapshot(2, 0)        # TH32CS_SNAPPROCESS
+        if snap == wintypes.HANDLE(-1).value:
+            return True
+        try:
+            e = Entry()
+            e.dwSize = ctypes.sizeof(e)
+            ok = k32.Process32FirstW(snap, ctypes.byref(e))
+            if not ok:
+                return True
+            while ok:
+                if e.szExeFile.lower().startswith(prefix):
+                    return True
+                ok = k32.Process32NextW(snap, ctypes.byref(e))
+            return False
+        finally:
+            k32.CloseHandle(snap)
+    except (ImportError, OSError, AttributeError, ValueError):
+        return True
+
+
+def usbhostfs_processes() -> list[tuple[str, list[str]]]:
+    """The running usbhostfs_pc programs on this PC: (executable, arguments)."""
+    out: list[tuple[str, list[str]]] = []
+    try:
+        import subprocess
+        if os.name == "nt":
+            if not windows_has_process("usbhostfs_pc"):
+                return out
+            r = subprocess.run(["powershell", "-NoProfile", "-Command",
+                                "Get-CimInstance Win32_Process -Filter \"Name like 'usbhostfs_pc%'\" | "
+                                "ForEach-Object { $_.ExecutablePath + '|' + $_.CommandLine }"],
+                               capture_output=True, text=True, timeout=10)
+            for line in r.stdout.splitlines():
+                exe, _, cmdline = line.partition("|")
+                try:
+                    args = shlex.split(cmdline, posix=False)[1:]
+                except ValueError:              # an unbalanced quote
+                    args = cmdline.split()[1:]
+                out.append((exe, [a.strip('"') for a in args]))
+        elif os.path.isdir("/proc"):
+            for d in os.listdir("/proc"):
+                if not d.isdigit():
+                    continue
+                try:
+                    with open(f"/proc/{d}/cmdline", "rb") as f:
+                        argv = [a.decode(errors="replace") for a in f.read().split(b"\0") if a]
+                except OSError:
+                    continue
+                if argv and os.path.basename(argv[0]).startswith("usbhostfs_pc"):
+                    out.append((argv[0], argv[1:]))
+        else:
+            r = subprocess.run(["ps", "-axo", "args="], capture_output=True, text=True, timeout=10)
+            for line in r.stdout.splitlines():
+                argv = line.split()
+                if argv and os.path.basename(argv[0]).startswith("usbhostfs_pc"):
+                    out.append((argv[0], argv[1:]))
+    except (OSError, ValueError):
+        pass
+    return out
+
+
+def usbhostfs_base(args: list[str]) -> int:
+    """usbhostfs_pc's base port from its arguments (-b N or -bN)."""
+    for i, a in enumerate(args):
+        v = a[2:] if a.startswith("-b") else ""
+        if a == "-b" and i + 1 < len(args):
+            v = args[i + 1]
+        if v.isdigit():
+            return int(v)
+    return PSPLINK_BASE
+
+
+_psplink_port: int | None = None
+
+
+def psplink_port() -> int:
+    """Our channel's TCP port: PSPDB_PSPLINK_PORT, else --port's base (PSPDB_PSPLINK_BASE),
+    else the base of the one running usbhostfs_pc (of several, the one whose channel port
+    is open), else the default base."""
+    global _psplink_port
+    if _psplink_port is not None:
+        return _psplink_port
+    for env, add in (("PSPDB_PSPLINK_PORT", 0), ("PSPDB_PSPLINK_BASE", PSPLINK_CHANNEL)):
+        v = os.environ.get(env)
+        if v:
+            try:
+                _psplink_port = int(v) + add
+                return _psplink_port
+            except ValueError:
+                raise PspError(f"{env}={v} is not a port number")
+    bases = sorted({usbhostfs_base(args) for _, args in usbhostfs_processes()})
+    if len(bases) > 1:
+        bases = [b for b in bases if port_open(b + PSPLINK_CHANNEL)]
+        if len(bases) > 1:
+            raise PspError("several usbhostfs_pc run (base ports " + ", ".join(map(str, bases)) +
+                           "): say which PSP with --port N (the number given to pspsh -p)")
+    if not bases:       # none runs yet: the default for now, look again next time
+        return PSPLINK_BASE + PSPLINK_CHANNEL
+    _psplink_port = bases[0] + PSPLINK_CHANNEL
+    return _psplink_port
+
+
+def port_open(port: int) -> bool:
+    try:
+        socket.create_connection(("127.0.0.1", port), timeout=0.5).close()
+        return True
+    except OSError:
+        return False
 
 
 def psplink_up() -> bool:
     """usbhostfs_pc (PSPLink's PC side) listens on our channel's port."""
-    try:
-        socket.create_connection(("127.0.0.1", psplink_port()), timeout=0.5).close()
-        return True
-    except OSError:
-        return False
+    return port_open(psplink_port())
 
 
 class PspLinkLink:
@@ -310,7 +433,8 @@ class PspLinkLink:
         try:
             s = socket.create_connection(("127.0.0.1", port), timeout=2)
         except OSError as e:
-            raise PspError(f"PSPLink's usbhostfs_pc does not listen on port {port} ({e}): is it running?")
+            raise PspError(f"PSPLink's usbhostfs_pc does not listen on port {port} ({e}): is it running? "
+                           "(--port N: its base port, the number given to pspsh -p)")
         s.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
         self.sock = s
         self.buf = bytearray()
@@ -396,25 +520,12 @@ def host0_candidates() -> Iterator[Path]:
             m = re.match(r"^/cygdrive/([a-zA-Z])(/.*)?$", a)
             return f"{m.group(1)}:{m.group(2) or '/'}" if m else a
 
-        try:
-            import subprocess
-            r = subprocess.run(["powershell", "-NoProfile", "-Command",
-                                "Get-CimInstance Win32_Process -Filter \"Name like 'usbhostfs_pc%'\" | "
-                                "ForEach-Object { $_.ExecutablePath + '|' + $_.CommandLine }"],
-                               capture_output=True, text=True, timeout=10)
-            for line in r.stdout.splitlines():
-                exe, _, cmdline = line.partition("|")
-                try:
-                    args = shlex.split(cmdline, posix=False)[1:]
-                except ValueError:              # an unbalanced quote
-                    args = cmdline.split()[1:]
-                roots = [win_path(a.strip('"')) for a in args if not a.startswith("-")]
-                roots = [a for a in roots if Path(a).is_absolute()]
-                out += [Path(x) for x in roots[:1]]
-                if exe:
-                    out.append(Path(exe).parent)
-        except (OSError, ValueError):
-            pass
+        for exe, args in usbhostfs_processes():
+            roots = [win_path(a) for a in args if not a.startswith("-")]
+            roots = [a for a in roots if Path(a).is_absolute()]
+            out += [Path(x) for x in roots[:1]]
+            if exe:
+                out.append(Path(exe).parent)
     out.append(Path.cwd())
     for d in out:
         if fresh(d):
@@ -1521,6 +1632,7 @@ def make_parser() -> argparse.ArgumentParser:
                    help="through PSPLink's USB connection (usbhostfs_pc on this PC)")
     ap.set_defaults(link="auto")
     ap.add_argument("--host0", help="PSPLink: usbhostfs_pc's root folder (fast put)")
+    ap.add_argument("--port", type=int, help="PSPLink: usbhostfs_pc's base port (its -b, pspsh -p)")
     ap.add_argument("--ms", type=int, default=300, help="press length, ms (games miss shorter ones)")
     ap.add_argument("--json", action="store_true", help="symbolize: machine-readable output")
     ap.add_argument("--all", action="store_true", help="symbolize: every crash in the log")
@@ -1573,8 +1685,8 @@ def run_line(p: "Psp", words: list[str], ms: int) -> None:
         o = make_parser().parse_args(["--ms", str(ms), *words])
     except SystemExit:
         raise PspError("cannot parse the line")
-    if o.ip or o.link != "auto" or o.host0:
-        raise PspError("--ip/--usb/--wifi/--psplink/--host0 are not allowed inside a script "
+    if o.ip or o.link != "auto" or o.host0 or o.port:
+        raise PspError("--ip/--usb/--wifi/--psplink/--host0/--port are not allowed inside a script "
                        "(give them to pspdb itself)")
     if o.cmd in ("script", "find", "test", "symbolize"):
         raise PspError(f"{o.cmd} cannot run inside a script")
@@ -1980,6 +2092,10 @@ def main(argv: list[str]) -> int:
         save_ip(hits[0][0])
         return 0
 
+    if o.host0:
+        os.environ["PSPDB_HOST0"] = o.host0
+    if o.port:
+        os.environ["PSPDB_PSPLINK_BASE"] = str(o.port)
     if o.cmd == "symbolize":                # no PSP needed when a saved log is given
         if not 1 <= len(o.args) <= 2:
             print("error: usage: pspdb symbolize ELF [LOG]", file=sys.stderr)
@@ -2002,8 +2118,6 @@ def main(argv: list[str]) -> int:
                 psp.close()
         return 0
 
-    if o.host0:
-        os.environ["PSPDB_HOST0"] = o.host0
     if o.cmd == "test":
         return run_test(o)
     p = Psp(o.ip, o.link)

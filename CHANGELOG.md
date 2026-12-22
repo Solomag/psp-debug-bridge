@@ -3,10 +3,14 @@
 Full release notes are on the [Releases](../../releases) page. Updating: copy `SEPLUGINS/pspdb/` over the old one and reboot the PSP; take `pc/` from the same release.
 
 ## 2.8.0 (not released yet)
-- `pspdb test SCENARIO`: run a scenario on the PSP, compare screenshots with reference pictures (tolerance, ignored areas, `--update`), report a crash with its call stack, `result.json`, exit codes 0 passed / 1 failed / 2 crashed / 3 timeout / 4 could not start. New file `pc/psptest.py`. Not tried on a PSP yet.
+- `pspdb test SCENARIO`: run a scenario on the PSP, compare screenshots with reference pictures (tolerance, ignored areas, `--update`), report a crash with its call stack, `result.json`, exit codes 0 passed / 1 failed / 2 crashed / 3 timeout / 4 could not start. New file `pc/psptest.py`.
 - Fix: with `usb=1` the debug link held the USB port and the Camera app (Go!Cam) crashed. The link now steps aside before the camera's USB drivers (`sceUSB_Acc_Driver`, `sceUSBCam_Driver`, GPS) start, and stays aside while they are loaded (the XMB keeps them until a reboot); `ping` shows `usb=accessory`. Tried on a PSP-3000 with Go!Cam (the XMB's Camera opened twice). Over Wi-Fi nothing changes.
 - `pspdb symbolize ELF [LOG]`: a crash (`pspdb crash`, or a saved crash.log; `-` = stdin) as a call stack with `function + offset` and, for an ELF built with `-g`, `file:line`: EPC, RA and the return addresses on the stack. `--json` for tools, `--all` for every crash. Offline, no gdb, PSPLink or binutils. New file `pc/pspsym.py`.
-- The crash log now ends with up to 1 KB of the crashed thread's stack (`Stack ...` lines) and the load addresses of the modules it points into (`Module ...` lines). Not tried on a PSP yet.
+- The crash log now ends with up to 1 KB of the crashed thread's stack (`Stack ...` lines) and the load addresses of the modules it points into (`Module ...` lines).
+- Fix: with `trace=1` PSPLink could not start (its main thread's stack did not fit in the kernel memory the trace buffer left), and pspdb then kept the USB port. The trace buffer now leaves 384 KB of kernel memory free, shrinking or going without if it must.
+- When PSPLink is launched, pspdb waits up to 30 s for PSPLink's USB module instead of 5 s, and logs why if it never appears.
+- PSPLink: the PC tool no longer assumes usbhostfs_pc's default base port. It reads `-b` from the running usbhostfs_pc, or takes `--port N` (the number given to `pspsh -p`). With several running, it uses the one whose channel port is open, or asks for `--port`.
+- PSPLink: looking for usbhostfs_pc no longer delays commands over Wi-Fi by over a second on Windows, and a usbhostfs_pc started during a long `wait` or script is found.
 
 ## 2.7.0
 - Memory inspection, for comparing a game's memory layout on the PSP with an emulator's:

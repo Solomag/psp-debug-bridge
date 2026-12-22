@@ -4,6 +4,7 @@ A scenario is a `pspdb script` file (run, wait, press, hold, stick, sleep, any p
   timeout SECONDS               the whole test (default 180; --timeout overrides)
   elf PATH                      your unstripped ELF, to name the functions of a crash (--elf overrides)
   expect REF.png [tolerance=16] [max=0.5] [within=10] [ignore=x,y,w,h ...]
+                                (--update saves the screen once it has stopped changing)
                                 the screen must match REF.png: a pixel differs when a colour channel is
                                 off by more than tolerance (0..255); at most max % of the pixels may
                                 differ; it is re-taken until it matches or `within` seconds pass
@@ -28,6 +29,9 @@ PASSED, FAILED, CRASHED, TIMEOUT, SETUP = range(5)
 RESULT_NAME = {PASSED: "passed", FAILED: "failed", CRASHED: "crashed", TIMEOUT: "timeout", SETUP: "error"}
 CRASH_DIR, CRASH_NAME = "ms0:/SEPLUGINS/pspdb", "crash.log"
 GRACE = 60          # s past the timeout before a hung step is killed
+END_GRACE = 200     # s for the last look at crash.log (it may wait 120 s for the PSP)
+SETTLE = 2.0        # s the screen has to stay the same before --update saves it
+LOG_DONE = 5.0      # s to wait for the PSP to finish writing a crash
 
 
 class ScenarioError(Exception):
@@ -149,6 +153,7 @@ class Test:
         self.psp, self.do, self.write_png, self.symbolize = psp, do, write_png, symbolize
         self.out, self.update, self.elf = out, update, elf
         self.timeout, self.steps, self.crash, self.seen = 180.0, [], None, None
+        self.log_text, self.verdict, self.timer = "", (PASSED, None), None
         self.result = {"scenario": str(scenario), "result": "error", "exit_code": SETUP, "steps": self.steps,
                        "crash": None, "error": None}
         self.lines = []
@@ -166,8 +171,13 @@ class Test:
                 continue
             if words[0] == "expect":       # a typo or a missing picture must fail before the PSP is touched
                 o = parse_expect(words)
-                if not update and not (self.base / o["ref"]).is_file():
-                    raise ScenarioError(f"line {no}: no reference picture {o['ref']} (make it with --update)")
+                if not update:
+                    if not (self.base / o["ref"]).is_file():
+                        raise ScenarioError(f"line {no}: no reference picture {o['ref']} (make it with --update)")
+                    try:
+                        read_png((self.base / o["ref"]).read_bytes())
+                    except Exception as e:
+                        raise ScenarioError(f"line {no}: {o['ref']}: {e}") from None
             self.lines.append((no, words))
         if timeout:
             self.timeout = timeout
@@ -184,16 +194,24 @@ class Test:
     # crash.log -------------------------------------------------------
 
     def read_crashes(self) -> list[str]:
-        if not any(n.lower() == CRASH_NAME for _d, _s, n in self.psp.list_dir(CRASH_DIR)):
-            return []
-        text = self.psp.get_file(f"{CRASH_DIR}/{CRASH_NAME}").decode("utf-8", "replace").replace("\r", "")
-        return ["=== crash" + part.rstrip() for part in text.split("=== crash")[1:]]
+        self.log_text = ""
+        if any(n.lower() == CRASH_NAME for _d, _s, n in self.psp.list_dir(CRASH_DIR)):
+            data = self.psp.get_file(f"{CRASH_DIR}/{CRASH_NAME}")
+            self.log_text = data.decode("utf-8", "replace").replace("\r", "")
+        return ["=== crash" + part.rstrip() for part in self.log_text.split("=== crash")[1:]]
 
     def check_crash(self) -> bool:
         """A crash that was not in the log when the test began."""
         new = [c for c in self.read_crashes() if c not in self.seen]
         if not new:
             return False
+        end = time.monotonic() + LOG_DONE      # the plugin ends an entry with an empty line
+        while not self.log_text.endswith("\n\n") and time.monotonic() < end:
+            time.sleep(0.5)
+            try:
+                new = [c for c in self.read_crashes() if c not in self.seen] or new
+            except Exception:
+                break
         self.crash = {"log": new[0], "count": len(new)}
         if self.elf:
             try:                             # the first one: later ones tend to follow from it
@@ -209,10 +227,10 @@ class Test:
         ref_path = self.base / o["ref"]
         end = time.monotonic() + min(o["within"], self.left())
         if self.update:
-            rgb, w, h = self.psp.frame()
+            rgb, w, h, settled = self.settled_frame(o, end)
             ref_path.parent.mkdir(parents=True, exist_ok=True)
             ref_path.write_bytes(self.write_png(rgb, w, h))
-            return f"reference saved: {o['ref']}"
+            return f"reference saved: {o['ref']}" + ("" if settled else " (the screen was still changing)")
         ref, rw, rh = read_png(ref_path.read_bytes())
         while True:
             rgb, w, h = self.psp.frame()
@@ -231,6 +249,20 @@ class Test:
         if diff is not None:
             (self.out / f"{stem}.diff.png").write_bytes(self.write_png(diff, w, h))
         raise StepFailed(f"{o['ref']}: {why}; see {self.out / (stem + '.actual.png')}")
+
+    def settled_frame(self, o: dict, end: float) -> tuple[bytes, int, int, bool]:
+        """The screen once it has not changed for SETTLE s, or what is there at `end`."""
+        rgb, w, h = self.psp.frame()
+        since = time.monotonic()
+        while time.monotonic() < end:
+            time.sleep(0.5)
+            prev = rgb, w, h
+            rgb, w, h = self.psp.frame()
+            if (w, h) != prev[1:] or compare(rgb, prev[0], w, h, o["tolerance"], o["ignore"])[0] > o["max"]:
+                since = time.monotonic()
+            elif time.monotonic() - since >= SETTLE:
+                return rgb, w, h, True
+        return rgb, w, h, False
 
     def step(self, no: int, words: list[str]) -> str:
         if words[0] == "expect":
@@ -264,6 +296,26 @@ class Test:
         self.save()
         return code
 
+    def arm(self, seconds: float) -> None:
+        """A step stuck in a transfer: end the process anyway after `seconds`."""
+        def kill() -> None:
+            code, error = self.verdict
+            if code == PASSED:
+                code, error = TIMEOUT, "a step hung past the timeout"
+            code = CRASHED if self.crash else code
+            self.finish(code, error)
+            print(f"test {RESULT_NAME[code].upper()} (a step hung)", file=sys.stderr, flush=True)
+            os._exit(code)
+        self.disarm()
+        self.timer = threading.Timer(seconds, kill)
+        self.timer.daemon = True
+        self.timer.start()
+
+    def disarm(self) -> None:
+        if self.timer:
+            self.timer.cancel()
+            self.timer = None
+
     def run(self, watchdog: bool = False) -> int:
         self.out.mkdir(parents=True, exist_ok=True)
         for old in [*self.out.glob("*.actual.png"), *self.out.glob("*.diff.png")]:
@@ -273,15 +325,8 @@ class Test:
             self.seen = set(self.read_crashes())
         except Exception as e:
             return self.finish(SETUP, f"cannot reach the PSP: {e}")
-        timer = None
-        if watchdog:                        # a step stuck in a transfer: end the process anyway
-            def kill() -> None:
-                self.finish(TIMEOUT, f"a step hung {GRACE} s past the timeout")
-                print("test TIMEOUT (a step hung)", file=sys.stderr, flush=True)
-                os._exit(TIMEOUT)
-            timer = threading.Timer(self.timeout + GRACE, kill)
-            timer.daemon = True
-            timer.start()
+        if watchdog:
+            self.arm(self.timeout + GRACE)
         code, error = PASSED, None
         try:
             for no, words in self.lines:
@@ -292,11 +337,13 @@ class Test:
                 try:
                     self.left()
                     entry["detail"] = self.step(no, words)
+                    self.left()                  # a last step that overran must not pass
                     entry["ok"] = True
                 except TimedOut as e:
                     code, error = TIMEOUT, f"line {no}: {e}"
                 except Exception as e:
-                    code, error = FAILED, f"line {no}: {e}"
+                    code = TIMEOUT if time.monotonic() >= self.deadline else FAILED
+                    error = f"line {no}: {e}"
                 entry["seconds"] = round(time.monotonic() - t, 2)
                 if not entry["ok"]:
                     entry["detail"] = error
@@ -310,14 +357,16 @@ class Test:
                             break
                     except Exception:
                         pass                # asked again after the next step and at the end
+            self.verdict = code, error
+            if watchdog:
+                self.arm(END_GRACE)
             code, error = self.end_check(code, error)
         finally:
             try:
                 self.psp.input(0, 0)        # never leave a button held
             except Exception:
                 pass
-            if timer:
-                timer.cancel()
+            self.disarm()
         return self.finish(code, error)
 
     def end_check(self, code: int, error: str | None) -> tuple[int, str | None]:

@@ -106,7 +106,7 @@ USB_LINK, USB_STORAGE = 0, 1
 USB_ERRORS = {-1: "bad mode", -2: "storage mode works in the XMB only (quit the game first)",
               -3: "the plugin's USB is off (usb=0 in pspdb.ini, or it failed to start: see pspdb log)",
               -4: "no USB cable in the PSP",
-              -5: "the XMB's own USB Connection has the port: leave it on the PSP (O) or unplug the cable",
+              -5: "the XMB's USB Connection or the Camera app has the port: leave it on the PSP first",
               -6: "PSPLink has the USB port (pspdb uses its connection)"}
 ERR_BUSY, ERR_STORAGE, ERR_PROTECTED = -20, -21, -22
 PC_VERSION = "2.7.0"      # the plugin version this tool was released with (tools/package.sh checks it)
@@ -1598,10 +1598,11 @@ def run_test(o: argparse.Namespace) -> int:
         print("error: usage: pspdb test SCENARIO", file=sys.stderr)
         return psptest.SETUP
     scenario = Path(o.args[0])
+    out = Path(o.out) if o.out else Path("test-out") / scenario.stem
     psp = Psp(o.ip, o.link)
     try:
+        (out / "result.json").unlink(missing_ok=True)   # an old "passed" must not outlive this run
         lines = script_lines(scenario.read_text(encoding="utf-8-sig"))
-        out = Path(o.out) if o.out else Path("test-out") / scenario.stem
         test = psptest.Test(scenario, lines, psp, lambda words: run_line(psp, words, o.ms), png,
                             lambda elf, text: pspsym.symbolize(elf, text, o.module), out,
                             update=o.update, timeout=o.timeout, elf=o.elf)

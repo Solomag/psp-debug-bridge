@@ -61,6 +61,20 @@ class Symbolize(unittest.TestCase):
         self.assertEqual([f["function"] for f in c["frames"]], [None, "middle"])
         self.assertEqual(c["base"], f"0x{B:08X}")           # taken from RA
 
+    def test_both_in_other_modules(self):
+        log = ("EPC       - 0x88000123  sceKernel + 0x123\nRA        - 0x88000200  sceKernel + 0x200\n"
+               f"Stack 0x09FFF000: {B + 0x20:08X} {B + 0x4C:08X}\n"
+               f"Module    - frames at 0x{B:08X}\n")
+        c = pspsym.symbolize(str(ELF), log)["crashes"][0]
+        self.assertEqual([f["function"] for f in c["frames"]], [None, None, "middle", "outer"])
+
+    def test_damaged_elf(self):
+        with tempfile.TemporaryDirectory() as d:
+            cut = Path(d) / "cut.elf"
+            cut.write_bytes(ELF.read_bytes()[:3000])
+            with self.assertRaises(pspsym.SymError):
+                pspsym.symbolize(str(cut), LOG)
+
     def test_cli(self):
         with tempfile.TemporaryDirectory() as d:
             log = Path(d) / "crash.log"

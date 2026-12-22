@@ -55,8 +55,8 @@ def line_table(debug_line: bytes, line_str: bytes = b"", debug_str: bytes = b"")
         length = r.u(4)
         if length == 0 or length >= 0xFFFFFFF0:     # padding, or 64-bit DWARF (not on a PSP)
             break
-        end = r.p + length
-        pos = end
+        pos = r.p + length
+        end = min(pos, len(debug_line))
         version = r.u(2)
         if not 2 <= version <= 5:
             continue
@@ -179,6 +179,7 @@ class Elf:
 
         by_name = {_cstr_at(data, names[4] + sh[0]): sh for sh in secs}
         self.code = [(sh[3], body(sh)) for sh in secs if sh[2] & 4 and sh[2] & 2 and sh[1] == 1]
+        self.fixed = any(a >= 0x08000000 for a, _ in self.code)    # linked at its load address
         syms: list[tuple[int, int, str]] = []
         for sh in secs:
             if sh[1] != 2:              # SHT_SYMTAB
@@ -235,6 +236,7 @@ class Elf:
 _HEAD = re.compile(r"^=== crash (.*?) ===")
 _ADDR = re.compile(r"^(EPC|RA)\s+- 0x([0-9A-Fa-f]{8})\s*(.*)$")
 _MOD = re.compile(r"(.+?) \+ 0x([0-9A-Fa-f]+)\s*$")
+_MODULE = re.compile(r"^Module\s+- (.+?) at 0x([0-9A-Fa-f]{8})\s*$")
 _STACK = re.compile(r"^Stack\s+0x([0-9A-Fa-f]{8}):((?:\s+[0-9A-Fa-f]{8})+)\s*$")
 
 
@@ -245,7 +247,7 @@ def parse_log(text: str) -> list[dict]:
         line = line.strip()
         head = _HEAD.match(line)
         if head or (not crashes and _ADDR.match(line)):
-            crashes.append({"header": head.group(1) if head else "", "addrs": {}, "stack": []})
+            crashes.append({"header": head.group(1) if head else "", "addrs": {}, "stack": [], "modules": {}})
         if not crashes or head:
             continue
         c = crashes[-1]
@@ -253,6 +255,8 @@ def parse_log(text: str) -> list[dict]:
             mod = _MOD.match(m.group(3).strip())
             c["addrs"][m.group(1)] = (int(m.group(2), 16),
                                       mod.group(1) if mod else "", int(mod.group(2), 16) if mod else None)
+        elif m := _MODULE.match(line):
+            c["modules"][m.group(1).lower()] = int(m.group(2), 16)
         elif m := _STACK.match(line):
             at = int(m.group(1), 16)
             for i, w in enumerate(m.group(2).split()):
@@ -281,16 +285,15 @@ def _frame(elf: Elf, kind: str, addr: int, offset: int | None, module: str) -> d
 def analyze(elf: Elf, crash: dict, module: str = "") -> dict:
     """One crash -> {header, exception, thread, module, base, frames: [epc, ra, stack...]}."""
     addrs = crash["addrs"]
-    mod, base = module or elf.module, None
+    mod, base = module or elf.module, 0 if elf.fixed else None
     for key in ("EPC", "RA"):               # the first of them that lies in our ELF names the module
-        if key not in addrs:
+        if base is not None or key not in addrs:
             continue
         addr, name, off = addrs[key]
         if off is not None and (not mod or name.lower() == mod.lower()) and elf.function(off):
             mod, base = name, addr - off
-            break
-    if base is None and any(elf.function(a & 0x1FFFFFFF) for a, _, _ in addrs.values()):
-        base = 0                            # fixed-address ELF
+    if base is None:                        # both elsewhere: the log lists where the stack points
+        base = crash["modules"].get(mod.lower())
     frames = []
     for key in ("EPC", "RA"):
         if key in addrs:
@@ -314,7 +317,11 @@ def analyze(elf: Elf, crash: dict, module: str = "") -> dict:
 
 def symbolize(elf_path: str, text: str, module: str = "", every: bool = False) -> dict:
     """The machine format: {"format": 1, "elf": path, "has_lines": bool, "crashes": [...]}."""
-    elf = Elf(Path(elf_path).read_bytes())
+    data = Path(elf_path).read_bytes()
+    try:
+        elf = Elf(data)
+    except (struct.error, IndexError, ValueError, ZeroDivisionError) as e:
+        raise SymError(f"{elf_path}: damaged or unsupported ELF ({e})") from None
     if not elf.syms:
         raise SymError(f"{elf_path} has no symbols (stripped?)")
     crashes = parse_log(text)

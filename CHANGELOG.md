@@ -6,7 +6,7 @@ Full release notes are on the [Releases](../../releases) page. Updating: copy `S
 - `pspdb test SCENARIO`: run a scenario on the PSP, compare screenshots with reference pictures (tolerance, ignored areas, `--update`), report a crash with its call stack, `result.json`, exit codes 0 passed / 1 failed / 2 crashed / 3 timeout / 4 could not start. New file `pc/psptest.py`. Not tried on a PSP yet.
 - Fix: with `usb=1` the debug link held the USB port and the Camera app (Go!Cam) crashed. The link now steps aside while the camera's USB drivers (`sceUSB_Acc_Driver`, `sceUSBCam_Driver`, GPS) are loaded and comes back after; `ping` shows `usb=accessory`. Builds, not tried on a PSP yet. Over Wi-Fi nothing changes.
 - `pspdb symbolize ELF [LOG]`: a crash (`pspdb crash`, or a saved crash.log; `-` = stdin) as a call stack with `function + offset` and, for an ELF built with `-g`, `file:line`: EPC, RA and the return addresses on the stack. `--json` for tools, `--all` for every crash. Offline, no gdb, PSPLink or binutils. New file `pc/pspsym.py`.
-- The crash log now ends with up to 1 KB of the crashed thread's stack (`Stack ...` lines). Not tried on a PSP yet.
+- The crash log now ends with up to 1 KB of the crashed thread's stack (`Stack ...` lines) and the load addresses of the modules it points into (`Module ...` lines). Not tried on a PSP yet.
 
 ## 2.7.0
 - Memory inspection, for comparing a game's memory layout on the PSP with an emulator's:

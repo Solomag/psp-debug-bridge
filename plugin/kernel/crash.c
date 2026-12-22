@@ -86,11 +86,12 @@ static void where(unsigned int addr, char *out, int max)
     }
 }
 
-/* bytes of RAM from a stack pointer to the end of its memory, 0 = not a stack address */
-static unsigned int stack_room(unsigned int sp)
+/* bytes of RAM from an address to the end of its memory, 0 = not an aligned RAM address */
+static unsigned int ram_room(unsigned int addr)
 {
-    unsigned int a = sp & 0x1FFFFFFF;       /* drop the kernel / uncached bits */
-    if (sp & 3)
+    unsigned int seg = addr & 0xE0000000, a = addr & 0x1FFFFFFF;
+    /* user, uncached user, kernel, uncached kernel: the rest is not mapped */
+    if ((addr & 3) || (seg != 0 && seg != 0x40000000 && seg != 0x80000000 && seg != 0xA0000000))
         return 0;
     if (a >= 0x08000000 && a < 0x0A000000)  /* RAM, the 32 MB every model has */
         return 0x0A000000 - a;
@@ -99,6 +100,57 @@ static unsigned int stack_room(unsigned int sp)
     if (a >= 0x00010000 && a < 0x00014000)  /* scratchpad */
         return 0x00014000 - a;
     return 0;
+}
+
+/*
+ * The top of the crashed thread's stack, for `pspdb symbolize` to find the callers: up to
+ * 256 words, 4 a line. Then the modules those words point into, with their load address,
+ * so your module is found when neither EPC nor RA is in it. Only RAM is read (a wild sp
+ * must not crash the handler), the upper 32 MB only inside the thread's own stack (the
+ * PSP-1000 has none), and never past the end of that stack.
+ */
+static void write_stack(SceUID fd, unsigned int sp, unsigned int low, unsigned int size)
+{
+    unsigned int left = ram_room(sp);
+    if (sp - low < size) {
+        if (left > low + size - sp)
+            left = low + size - sp;
+    } else if ((sp & 0x1FFFFFFF) >= 0x0A000000) {
+        left = 0;
+    }
+    if (left > 256 * 4)
+        left = 256 * 4;
+
+    const unsigned int *w = (const unsigned int *)sp;
+    int i, n = left / 4;
+    for (i = 0; i + 4 <= n; i += 4)
+        write_line(fd, "Stack 0x%08X: %08X %08X %08X %08X", sp + i * 4, w[i], w[i + 1], w[i + 2], w[i + 3]);
+    for (; i < n; i++)
+        write_line(fd, "Stack 0x%08X: %08X", sp + i * 4, w[i]);
+
+    SceUID seen[16];
+    int count = 0, k;
+    for (i = 0; i < n && count < 16; i++) {
+        if (!ram_room(w[i]))
+            continue;
+        SceModule *m = sceKernelFindModuleByAddress(w[i]);
+        if (!m)
+            continue;
+        for (k = 0; k < count && seen[k] != m->modid; k++)
+            ;
+        if (k < count)
+            continue;
+        seen[count++] = m->modid;
+        SceKernelModuleInfo mi;
+        memset(&mi, 0, sizeof(mi));
+        mi.size = sizeof(mi);
+        if (sceKernelQueryModuleInfo(m->modid, &mi) < 0)
+            continue;
+        char name[29];
+        memcpy(name, mi.name, 28);
+        name[28] = 0;
+        write_line(fd, "Module    - %s at 0x%08X", name, mi.text_addr);
+    }
 }
 
 static void write_crash(const crash_ctx *c, SceUID thid)
@@ -149,15 +201,7 @@ static void write_crash(const crash_ctx *c, SceUID thid)
         write_line(fd, "%s:0x%08X %s:0x%08X %s:0x%08X %s:0x%08X",
                    s_reg[i], c->r[i], s_reg[i + 1], c->r[i + 1],
                    s_reg[i + 2], c->r[i + 2], s_reg[i + 3], c->r[i + 3]);
-    /* the top of the stack, for `pspdb symbolize` to find the callers; only from RAM (a wild
-     * sp must not crash the handler). 256 words, 4 a line. */
-    unsigned int sp = c->r[29], left = stack_room(sp);
-    if (left > 256 * 4)
-        left = 256 * 4;
-    for (; left >= 16; sp += 16, left -= 16) {
-        const unsigned int *w = (const unsigned int *)sp;
-        write_line(fd, "Stack 0x%08X: %08X %08X %08X %08X", sp, w[0], w[1], w[2], w[3]);
-    }
+    write_stack(fd, c->r[29], (unsigned int)ti.stack, ti.stackSize);
     sceIoWrite(fd, "\r\n", 2);
     sceIoClose(fd);
 }

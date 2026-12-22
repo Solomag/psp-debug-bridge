@@ -5,6 +5,7 @@ import json
 import struct
 import sys
 import tempfile
+import time
 import unittest
 import zlib
 from pathlib import Path
@@ -17,8 +18,8 @@ import psptest  # noqa: E402
 
 W, H = 40, 20
 ELF = ROOT / "tests" / "data" / "frames.elf"
-OLD = "=== crash 1, game A, pspdb 1 ===\r\nEPC       - 0x08804004  frames + 0x4\r\n"
-NEW = "=== crash 2, game A, pspdb 2 ===\r\nEPC       - 0x08804004  frames + 0x4\r\n"
+OLD = "=== crash 1, game A, pspdb 1 ===\r\nEPC       - 0x08804004  frames + 0x4\r\n\r\n"
+NEW = "=== crash 2, game A, pspdb 2 ===\r\nEPC       - 0x08804004  frames + 0x4\r\n\r\n"
 
 
 def screen(value=0, spot=0):
@@ -93,6 +94,44 @@ class Run(unittest.TestCase):
         self.assertEqual(r["crash"]["count"], 1)                    # the old one does not count
         self.assertEqual(r["crash"]["stack"]["crashes"][0]["frames"][0]["function"], "leaf_crash")
         self.assertEqual(len(r["steps"]), 1)                        # stopped at once
+
+    def test_waits_for_the_whole_crash_entry(self):
+        parts = [OLD + NEW.rstrip() + "\r\n", OLD + NEW.rstrip() + "\r\nStack 0x09FFF000: 08804020\r\n\r\n"]
+        self.psp.on["press"] = lambda: setattr(self.psp, "log", parts[0])
+        read = self.psp.get_file
+
+        def get_file(path):                 # the PSP finishes the entry after the first look
+            data = read(path)
+            if self.psp.log == parts[0]:
+                self.psp.log = parts[1]
+            return data
+        self.psp.get_file = get_file
+        code, r = self.run_test("press x\n")
+        self.assertEqual(code, psptest.CRASHED)
+        self.assertIn("Stack 0x09FFF000", r["crash"]["log"])
+
+    def test_update_waits_for_a_still_screen(self):
+        frames = [screen(1), screen(100), screen(200)]
+        self.psp.frame = lambda: (frames.pop(0) if len(frames) > 1 else frames[0], W, H)
+        self.assertEqual(self.run_test("expect a.png\n", update=True)[0], psptest.PASSED)
+        self.assertEqual(psptest.read_png((self.dir / "a.png").read_bytes())[0], screen(200))
+
+    def test_overrun_and_bad_reference(self):
+        self.psp.on["press"] = lambda: time.sleep(0.3)
+        self.assertEqual(self.run_test("timeout 0.2\npress x\n")[0], psptest.TIMEOUT)
+        (self.dir / "bad.png").write_bytes(b"\x89PNG\r\n\x1a\n")
+        with self.assertRaises(psptest.ScenarioError):
+            psptest.Test(self.dir / "s.txt", pspdb.script_lines("expect bad.png\n"), self.psp, self.psp.do,
+                         pspdb.png, None, self.dir / "out")
+
+    def test_old_result_is_removed(self):
+        out = self.dir / "res"
+        out.mkdir()
+        (out / "result.json").write_text('{"result": "passed"}', "utf-8")
+        o = pspdb.make_parser().parse_args(["--out", str(out), "test", str(self.dir / "missing.txt")])
+        with contextlib.redirect_stderr(io.StringIO()):
+            self.assertEqual(pspdb.run_test(o), psptest.SETUP)
+        self.assertFalse((out / "result.json").exists())
 
     def test_old_crash_is_not_ours(self):
         self.assertEqual(self.run_test("press x\n")[0], psptest.PASSED)

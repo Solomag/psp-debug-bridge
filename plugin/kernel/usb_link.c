@@ -87,7 +87,8 @@ static int on_module_start(SceModule *mod)
     for (i = 0; i < ACC_N; i++) {
         if (strcmp(mod->modname, s_acc_mods[i])) continue;
         int n;
-        for (n = 0; n < 100 && s_started && !s_pl && !g_storage && s_aside != RC_USBST_ACCESSORY; n++) {
+        /* 12 s: longer than the one command that can't be interrupted (fps, up to 10 s) */
+        for (n = 0; n < 600 && s_started && !s_pl && !g_storage && s_aside != RC_USBST_ACCESSORY; n++) {
             s_drop = 1;             /* a command in progress is dropped */
             sceKernelDelayThread(20 * 1000);
         }
@@ -289,7 +290,7 @@ static int tx_nap(int ms)
 {
     for (; ms > 0; ms -= 50) {
         sceKernelDelayThread((ms < 50 ? ms : 50) * 1000);
-        if (!link_up() || (!s_pl && usb_reset_pending())) return 1;
+        if (!link_up() || (!s_pl && (s_drop || usb_reset_pending()))) return 1;
     }
     return 0;
 }

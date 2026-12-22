@@ -25,9 +25,12 @@ class Accessory(unittest.TestCase):
         # the accessory branch runs before the XMB "USB Connection" logic and releases the port
         a = LINK.index("if (usb_accessory()) {")
         self.assertLess(a, LINK.index("if (s_kept && !xmb_screen())"))
-        self.assertIn("usb_link_down();", LINK[a:a + 400])
-        self.assertIn("continue;", LINK[a:a + 500])
-        self.assertIn("usb_link_up()", LINK[LINK.index("if (s_aside == RC_USBST_ACCESSORY)"):][:300])
+        branch = LINK[a:LINK.index("if (s_aside == RC_USBST_ACCESSORY)", a)]
+        self.assertIn("usb_link_release();", branch)
+        self.assertIn("continue;", branch)
+        self.assertIn("usb_start()", LINK[LINK.index("if (s_aside == RC_USBST_ACCESSORY)"):][:300])
+        # the port is free before the camera's drivers start, not at the thread's next look
+        self.assertIn("sctrlHENSetStartModuleHandler(on_module_start)", LINK)
 
     def test_serve_leaves_on_accessory(self):
         self.assertIn("return usb_accessory() ||", LINK)     # xmb_conn() makes rx_fill return

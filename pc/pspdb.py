@@ -278,12 +278,54 @@ class TcpLink:
         self.sock.close()
 
 
+def windows_has_process(prefix: str) -> bool:
+    """A quick look for a program by name (milliseconds; asking PowerShell takes over a
+    second). True when the list cannot be read: then PowerShell is asked anyway."""
+    try:
+        import ctypes
+        from ctypes import wintypes
+
+        class Entry(ctypes.Structure):
+            _fields_ = [("dwSize", wintypes.DWORD), ("cntUsage", wintypes.DWORD),
+                        ("th32ProcessID", wintypes.DWORD), ("th32DefaultHeapID", ctypes.c_size_t),
+                        ("th32ModuleID", wintypes.DWORD), ("cntThreads", wintypes.DWORD),
+                        ("th32ParentProcessID", wintypes.DWORD), ("pcPriClassBase", wintypes.LONG),
+                        ("dwFlags", wintypes.DWORD), ("szExeFile", wintypes.WCHAR * 260)]
+
+        k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        k32.CreateToolhelp32Snapshot.restype = wintypes.HANDLE
+        k32.CreateToolhelp32Snapshot.argtypes = [wintypes.DWORD, wintypes.DWORD]
+        for name in ("Process32FirstW", "Process32NextW"):
+            getattr(k32, name).argtypes = [wintypes.HANDLE, ctypes.POINTER(Entry)]
+        k32.CloseHandle.argtypes = [wintypes.HANDLE]
+        snap = k32.CreateToolhelp32Snapshot(2, 0)        # TH32CS_SNAPPROCESS
+        if snap == wintypes.HANDLE(-1).value:
+            return True
+        try:
+            e = Entry()
+            e.dwSize = ctypes.sizeof(e)
+            ok = k32.Process32FirstW(snap, ctypes.byref(e))
+            if not ok:
+                return True
+            while ok:
+                if e.szExeFile.lower().startswith(prefix):
+                    return True
+                ok = k32.Process32NextW(snap, ctypes.byref(e))
+            return False
+        finally:
+            k32.CloseHandle(snap)
+    except (ImportError, OSError, AttributeError, ValueError):
+        return True
+
+
 def usbhostfs_processes() -> list[tuple[str, list[str]]]:
     """The running usbhostfs_pc programs on this PC: (executable, arguments)."""
     out: list[tuple[str, list[str]]] = []
     try:
         import subprocess
         if os.name == "nt":
+            if not windows_has_process("usbhostfs_pc"):
+                return out
             r = subprocess.run(["powershell", "-NoProfile", "-Command",
                                 "Get-CimInstance Win32_Process -Filter \"Name like 'usbhostfs_pc%'\" | "
                                 "ForEach-Object { $_.ExecutablePath + '|' + $_.CommandLine }"],
@@ -352,7 +394,9 @@ def psplink_port() -> int:
         if len(bases) > 1:
             raise PspError("several usbhostfs_pc run (base ports " + ", ".join(map(str, bases)) +
                            "): say which PSP with --port N (the number given to pspsh -p)")
-    _psplink_port = (bases[0] if bases else PSPLINK_BASE) + PSPLINK_CHANNEL
+    if not bases:       # none runs yet: the default for now, look again next time
+        return PSPLINK_BASE + PSPLINK_CHANNEL
+    _psplink_port = bases[0] + PSPLINK_CHANNEL
     return _psplink_port
 
 

@@ -927,13 +927,23 @@ static int trace_install(void)
     return s_tr_hooks;
 }
 
+/*
+ * Kernel memory the trace leaves free. A program started after us needs some:
+ * PSPLink's main thread alone has a 64 KB kernel stack, and without it PSPLink
+ * loads nothing (no USBHostFS) and says nothing.
+ */
+#define TRACE_KEEP_FREE (384 * 1024)
+
 /* the buffer, in kernel memory; smaller if that much is not free */
 static int trace_alloc(int kb)
 {
     if (s_tr)
         return 0;
     if (kb < 16) kb = 16;
+    SceSize fr = sceKernelPartitionMaxFreeMemSize(PSP_MEMORY_PARTITION_KERNEL);
     for (; kb >= 16; kb /= 2) {
+        if (kb * 1024 + TRACE_KEEP_FREE > fr)
+            continue;
         SceUID m = sceKernelAllocPartitionMemory(PSP_MEMORY_PARTITION_KERNEL, "pspdb_trace", PSP_SMEM_High,
                                                  kb * 1024, NULL);
         if (m >= 0) {
@@ -944,7 +954,8 @@ static int trace_alloc(int kb)
             return 0;
         }
     }
-    log_msg("trace: no kernel memory for the buffer");
+    log_msg("trace: no kernel memory for the buffer (%d KB free, %d KB kept for others)",
+            (int)(fr / 1024), TRACE_KEEP_FREE / 1024);
     return -1;
 }
 

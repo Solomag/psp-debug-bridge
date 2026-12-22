@@ -2,7 +2,7 @@
 
 Full release notes are on the [Releases](../../releases) page. Updating: copy `SEPLUGINS/pspdb/` over the old one and reboot the PSP; take `pc/` from the same release.
 
-## 2.8.0 (not released yet)
+## 2.8.0
 - Fix: in the XMB, Network Settings failed while pspdb held the Wi-Fi ("an internal error has occurred" on a scan, "not possible while connected"). pspdb now lets the Wi-Fi go when a system network screen opens and connects again when it closes; over Wi-Fi it does not answer in between. Tried on a PSP-3000.
 - `pspdb test SCENARIO`: run a scenario on the PSP, compare screenshots with reference pictures (tolerance, ignored areas, `--update`), report a crash with its call stack, `result.json`, exit codes 0 passed / 1 failed / 2 crashed / 3 timeout / 4 could not start. New file `pc/psptest.py`.
 - Fix: with `usb=1` the debug link held the USB port and the Camera app (Go!Cam) crashed. The link now steps aside before the camera's USB drivers (`sceUSB_Acc_Driver`, `sceUSBCam_Driver`, GPS) start, and stays aside while they are loaded (the XMB keeps them until a reboot); `ping` shows `usb=accessory`. Tried on a PSP-3000 with Go!Cam (the XMB's Camera opened twice). Over Wi-Fi nothing changes.

@@ -39,6 +39,7 @@ static int s_xmb;
 static volatile int s_aside;        /* 0, or RC_USBST_XMB_CONN / RC_USBST_SYSTEM: the system has the port */
 static volatile int s_pl;           /* PSPLink has the port: the stream goes through its channel */
 static int s_start_left;            /* our device: starts still to try after PSPLink let the port go */
+static volatile int s_yield;        /* the Camera waits for the port: a long answer stops too */
 
 /* the system's storage driver is there and it is not our storage mode */
 static int xmb_storage(void)
@@ -87,9 +88,9 @@ static int on_module_start(SceModule *mod)
     for (i = 0; i < ACC_N; i++) {
         if (strcmp(mod->modname, s_acc_mods[i])) continue;
         int n;
-        /* 12 s: longer than the one command that can't be interrupted (fps, up to 10 s) */
+        /* 12 s: longer than fps (up to 10 s), which can't be interrupted */
         for (n = 0; n < 600 && s_started && !s_pl && !g_storage && s_aside != RC_USBST_ACCESSORY; n++) {
-            s_drop = 1;             /* a command in progress is dropped */
+            s_drop = s_yield = 1;   /* a command in progress is dropped */
             sceKernelDelayThread(20 * 1000);
         }
         break;
@@ -186,7 +187,8 @@ static int tx_kick(void)
     int slot = s_tx_cur, n = s_tx_len;
     s_tx_len = 0;
     if (s_pl) return n ? pl_write(s_tx[slot], n) : 0;   /* PSPLink sends it whole, waiting */
-    if (usb_reset_pending()) {          /* the PC started over: stop a long answer at once */
+    /* the PC started over, or the Camera wants the port: stop a long answer at once */
+    if (usb_reset_pending() || s_yield) {
         tx_drain();
         return -1;
     }
@@ -593,7 +595,7 @@ static int usb_thread(SceSize args, void *argp)
                 on_line = 0;
                 log_msg("usb: an accessory driver (Camera) is loaded, the debug link steps aside");
             }
-            s_drop = 0;
+            s_drop = s_yield = 0;
             sceKernelDelayThread(500 * 1000);
             continue;
         }

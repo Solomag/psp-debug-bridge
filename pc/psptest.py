@@ -230,7 +230,7 @@ class Test:
             rgb, w, h, settled = self.settled_frame(o, end)
             ref_path.parent.mkdir(parents=True, exist_ok=True)
             ref_path.write_bytes(self.write_png(rgb, w, h))
-            return f"reference saved: {o['ref']}" + ("" if settled else " (the screen was still changing)")
+            return f"reference saved: {o['ref']}" + ("" if settled else f" (not seen still for {SETTLE:g} s)")
         ref, rw, rh = read_png(ref_path.read_bytes())
         while True:
             rgb, w, h = self.psp.frame()
@@ -253,13 +253,12 @@ class Test:
     def settled_frame(self, o: dict, end: float) -> tuple[bytes, int, int, bool]:
         """The screen once it has not changed for SETTLE s, or what is there at `end`."""
         rgb, w, h = self.psp.frame()
-        since = time.monotonic()
+        first, since = (rgb, w, h), time.monotonic()    # compared with `first`: a slow drift adds up
         while time.monotonic() < end:
             time.sleep(0.5)
-            prev = rgb, w, h
             rgb, w, h = self.psp.frame()
-            if (w, h) != prev[1:] or compare(rgb, prev[0], w, h, o["tolerance"], o["ignore"])[0] > o["max"]:
-                since = time.monotonic()
+            if (w, h) != first[1:] or compare(rgb, first[0], w, h, o["tolerance"], o["ignore"])[0] > o["max"]:
+                first, since = (rgb, w, h), time.monotonic()
             elif time.monotonic() - since >= SETTLE:
                 return rgb, w, h, True
         return rgb, w, h, False

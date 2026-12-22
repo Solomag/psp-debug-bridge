@@ -267,18 +267,19 @@ def parse_log(text: str) -> list[dict]:
     return crashes
 
 
-def _frame(elf: Elf, kind: str, addr: int, offset: int | None, module: str) -> dict:
-    f: dict = {"type": kind, "addr": f"0x{addr:08X}", "module": module or None, "offset": None,
+def _frame(elf: Elf, kind: str, addr: int, offset: int | None, module: str, ours: bool) -> dict:
+    """`offset` is the one in `module`; `ours`: that module is the ELF."""
+    f: dict = {"type": kind, "addr": f"0x{addr:08X}", "module": module or None,
+               "offset": None if offset is None else f"0x{offset:X}",
                "function": None, "function_offset": None, "file": None, "line": None}
-    # the module offset first (PRX linked at 0), else the address itself (fixed-address ELF)
-    for a in (offset, addr & 0x1FFFFFFF):
-        if a is None or not (hit := elf.function(a)):
-            continue
-        f["offset"], f["function"], f["function_offset"] = f"0x{a:X}", hit[0], hit[1]
+    # where the address is in the ELF: itself (fixed-address ELF), else the offset in our own
+    # module (PRX linked at 0); never another module's offset or a wild low address
+    a = addr & 0x1FFFFFFF if elf.fixed else offset if ours else None
+    if a is not None and (hit := elf.function(a)):
+        f["function"], f["function_offset"] = hit
         # a return address points past the call: its line is the call's (a - 8)
         if loc := elf.line(a if kind == "epc" else a - 8):
             f["file"], f["line"] = loc
-        break
     return f
 
 
@@ -299,14 +300,14 @@ def analyze(elf: Elf, crash: dict, module: str = "") -> dict:
         if key in addrs:
             addr, name, off = addrs[key]
             ours = base is not None and name.lower() == mod.lower()
-            frames.append(_frame(elf, key.lower(), addr, off if ours else None, name))
+            frames.append(_frame(elf, key.lower(), addr, off, name, ours))
     if base is not None:
         last = frames[-1]["addr"] if frames else None
         for at, w in crash["stack"]:
             off = (w - base) & 0xFFFFFFFF
             if not elf.after_call(off):
                 continue
-            f = _frame(elf, "stack", w, off, mod)
+            f = _frame(elf, "stack", w, None if elf.fixed else off, mod, True)
             if f["function"] and f["addr"] != last:
                 f["sp"] = f"0x{at:08X}"
                 frames.append(f)

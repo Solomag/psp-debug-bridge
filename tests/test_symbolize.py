@@ -68,6 +68,24 @@ class Symbolize(unittest.TestCase):
         c = pspsym.symbolize(str(ELF), log)["crashes"][0]
         self.assertEqual([f["function"] for f in c["frames"]], [None, None, "middle", "outer"])
 
+    def test_wild_low_address(self):
+        for epc in (0, 0x44):               # a null or wild call is not a function of ours
+            log = f"EPC       - 0x{epc:08X}  ?\nRA        - 0x{B + 0x20:08X}  frames + 0x20\n"
+            c = pspsym.symbolize(str(ELF), log)["crashes"][0]
+            self.assertEqual([f["function"] for f in c["frames"]], [None, "middle"])
+
+    def test_fixed_address_offset(self):
+        class Fixed:
+            fixed = True
+
+            def function(self, a):
+                return ("f", 4) if a == 0x08804008 else None
+
+            def line(self, _a):
+                return None
+        f = pspsym._frame(Fixed(), "epc", 0x08804008, 8, "app", True)
+        self.assertEqual((f["function"], f["offset"]), ("f", "0x8"))
+
     def test_damaged_elf(self):
         with tempfile.TemporaryDirectory() as d:
             cut = Path(d) / "cut.elf"

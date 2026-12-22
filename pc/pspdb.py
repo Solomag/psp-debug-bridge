@@ -1963,7 +1963,12 @@ def wait_cmd(p: "Psp", limit: float) -> None:
 
 def main(argv: list[str]) -> int:
     ap = make_parser()
-    o = ap.parse_args(argv)
+    try:
+        o = ap.parse_args(argv)
+    except SystemExit as e:
+        if e.code and "test" in argv:       # argparse's 2 would read as "a program crashed"
+            return 4
+        raise
 
     if o.cmd == "find":
         hits = discover()

@@ -116,6 +116,16 @@ class Run(unittest.TestCase):
         self.assertEqual(self.run_test("expect a.png\n", update=True)[0], psptest.PASSED)
         self.assertEqual(psptest.read_png((self.dir / "a.png").read_bytes())[0], screen(200))
 
+    def test_update_sees_a_slow_drift(self):
+        looks = [0]
+
+        def frame():
+            looks[0] += 1
+            return screen(min(100, looks[0] * 10)), W, H       # 10 more on every look, then still
+        self.psp.frame = frame
+        self.assertEqual(self.run_test("expect a.png\n", update=True)[0], psptest.PASSED)
+        self.assertEqual(psptest.read_png((self.dir / "a.png").read_bytes())[0][0], 90 + 10)
+
     def test_overrun_and_bad_reference(self):
         self.psp.on["press"] = lambda: time.sleep(0.3)
         self.assertEqual(self.run_test("timeout 0.2\npress x\n")[0], psptest.TIMEOUT)
@@ -172,6 +182,10 @@ class Run(unittest.TestCase):
 
 
 class Cli(unittest.TestCase):
+    def test_bad_command_line_is_not_a_crash(self):
+        with contextlib.redirect_stderr(io.StringIO()):
+            self.assertEqual(pspdb.main(["test", "s.txt", "--timeout", "5m"]), psptest.SETUP)
+
     def test_line_rules(self):
         for words in (["test", "x"], ["--usb", "ping"], ["symbolize", "a"]):
             with self.assertRaises(pspdb.PspError):

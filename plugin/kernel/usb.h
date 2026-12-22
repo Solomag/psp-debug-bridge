@@ -29,6 +29,10 @@ void usb_term(void);
 // the bus driver stays started for another USB driver (mass storage).
 void usb_link_down(void);
 
+// usb_link_down() plus the bus driver, if usb_start() was the one to start it
+// (the Camera wants the whole stack as without us). Back with usb_start().
+void usb_link_release(void);
+
 // Starts our driver again after usb_link_down(). 0 or an sce* error code.
 int usb_link_up(void);
 

@@ -334,6 +334,13 @@ void usb_link_down(void)
     sceUsbStop(DRIVER_NAME, 0, NULL);
 }
 
+void usb_link_release(void)
+{
+    usb_link_down();
+    if (g_bus_ours && sceUsbStop(PSP_USBBUS_DRIVERNAME, 0, NULL) == 0)
+        g_bus_ours = 0;
+}
+
 int usb_link_up(void)
 {
     int ret = sceUsbStart(DRIVER_NAME, 0, NULL);

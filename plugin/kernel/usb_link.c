@@ -64,13 +64,36 @@ static int xmb_screen(void)
  * USB stack for themselves: with our device on the bus the app dies (Bus error in
  * ScePafJob). Same for the GPS accessory driver. While any of them is loaded we step aside.
  */
+static const char *const s_acc_mods[] = { "sceUSB_Acc_Driver", "sceUSBCam_Driver", "sceUSBGps_Driver" };
+#define ACC_N (sizeof(s_acc_mods) / sizeof(s_acc_mods[0]))
+
 static int usb_accessory(void)
 {
-    static const char *const mods[] = { "sceUSB_Acc_Driver", "sceUSBCam_Driver", "sceUSBGps_Driver" };
     unsigned int i;
-    for (i = 0; i < sizeof(mods) / sizeof(mods[0]); i++)
-        if (sceKernelFindModuleByName(mods[i])) return 1;
+    for (i = 0; i < ACC_N; i++)
+        if (sceKernelFindModuleByName(s_acc_mods[i])) return 1;
     return 0;
+}
+
+/*
+ * The Camera starts its drivers right after loading them, before the next look of
+ * the USB thread: the start of the first one is held here until the port is free.
+ */
+static STMOD_HANDLER s_prev_start;
+
+static int on_module_start(SceModule *mod)
+{
+    unsigned int i;
+    for (i = 0; i < ACC_N; i++) {
+        if (strcmp(mod->modname, s_acc_mods[i])) continue;
+        int n;
+        for (n = 0; n < 100 && s_started && !s_pl && !g_storage && s_aside != RC_USBST_ACCESSORY; n++) {
+            s_drop = 1;             /* a command in progress is dropped */
+            sceKernelDelayThread(20 * 1000);
+        }
+        break;
+    }
+    return s_prev_start ? s_prev_start(mod) : 0;
 }
 
 static int xmb_conn(void)
@@ -564,17 +587,18 @@ static int usb_thread(SceSize args, void *argp)
         if (usb_accessory()) {
             /* Go!Cam and friends: the port is theirs until their modules are unloaded */
             if (s_aside != RC_USBST_ACCESSORY) {
-                log_msg("usb: an accessory driver (Camera) is loaded, the debug link steps aside");
-                usb_link_down();
-                s_aside = RC_USBST_ACCESSORY;
+                usb_link_release();
+                s_aside = RC_USBST_ACCESSORY;   /* on_module_start waits for this */
                 on_line = 0;
+                log_msg("usb: an accessory driver (Camera) is loaded, the debug link steps aside");
             }
+            s_drop = 0;
             sceKernelDelayThread(500 * 1000);
             continue;
         }
         if (s_aside == RC_USBST_ACCESSORY) {
             s_aside = 0;
-            log_msg("usb: the accessory driver is gone, debug link %X", usb_link_up());
+            log_msg("usb: the accessory driver is gone, debug link %X", usb_start());
         }
         if (s_kept && !xmb_screen()) s_kept = 0;    /* the XMB's screen closed */
         if (s_kept) {
@@ -675,6 +699,10 @@ int usb_link_register(void)
     s_want = RC_USBMODE_LINK;
     int r = usb_init();
     s_registered = r >= 0;
+    if (s_registered) {
+        s_prev_start = sctrlHENSetStartModuleHandler(on_module_start);
+        sctrlFlushCache();
+    }
     return r;
 }
 

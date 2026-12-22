@@ -1217,6 +1217,103 @@ int rcHookNet(int which, void *hook, unsigned int *tramp)
     return ret;
 }
 
+/*
+ * XMB: the system's network screens (netconf_plugin) and vsh_module use the
+ * same network libraries as our net module. A connection of ours made Network
+ * Settings fail ("internal error" on a scan, "not possible while connected"),
+ * and a second sceNetInit resets the stack under our sockets. So their import
+ * jumps of these functions are pointed at the net module: netconf adds its
+ * apctl handler when such a screen opens and deletes it when it closes.
+ */
+#define XMB_FN_N 6
+static const struct { const char *mod, *lib; u32 nid; } s_xmb_fn[XMB_FN_N] = {
+    { "sceVshNetconf_Module", "sceNetApctl_lib", 0x7CFAB990 },  /* add handler */
+    { "sceVshNetconf_Module", "sceNetApctl_lib", 0xE11BAFAB },  /* delete handler */
+    { "vsh_module", "sceNet",      0x39AF39A6 },                /* sceNetInit */
+    { "vsh_module", "sceNet",      0x281928A9 },                /* sceNetTerm */
+    { "vsh_module", "sceNetApctl", 0xE2F91F9B },                /* sceNetApctlInit */
+    { "vsh_module", "sceNetApctl", 0xB3EDD0EC },                /* sceNetApctlTerm */
+};
+static u32 s_xmb_hook[XMB_FN_N];
+static u32 *s_xmb_tramp;                /* 2 words each, in the net module */
+static STMOD_HANDLER s_xmb_prev;
+
+typedef struct {
+    const char *name;
+    u16 version, attr;
+    u8 len, vars;
+    u16 funcs;
+    const u32 *nids;
+    u32 *stubs;                         /* 2 words each */
+} import_lib;
+
+/* point the module's imports from the list at our hooks; the jump it had goes into the trampoline */
+static void xmb_patch(SceModule *mod)
+{
+    int i, j;
+    for (i = 0; i < XMB_FN_N; i++) {
+        if (strcmp(mod->modname, s_xmb_fn[i].mod)) continue;
+        u32 a = (u32)mod->stub_top, end = a + mod->stub_size;
+        while (a < end) {
+            const import_lib *l = (const import_lib *)a;
+            if (!l->len) break;
+            if (l->name && !strcmp(l->name, s_xmb_fn[i].lib)) {
+                for (j = 0; j < l->funcs; j++) {
+                    if (l->nids[j] != s_xmb_fn[i].nid) continue;
+                    u32 *stub = l->stubs + j * 2, was = _lw((u32)stub);
+                    u32 jh = 0x08000000 | ((s_xmb_hook[i] >> 2) & 0x03FFFFFF);
+                    /* a plain jump (user library) only, within its reach */
+                    if (was == jh || was >> 26 != 2 || (((u32)stub ^ s_xmb_hook[i]) & 0xF0000000)) continue;
+                    s_xmb_tramp[i * 2] = was;
+                    s_xmb_tramp[i * 2 + 1] = 0;             /* delay slot */
+                    sceKernelDcacheWritebackAll();
+                    sceKernelIcacheInvalidateAll();
+                    _sw(jh, (u32)stub);
+                    sceKernelDcacheWritebackAll();
+                    sceKernelIcacheInvalidateAll();
+                }
+            }
+            a += l->len * 4;
+        }
+    }
+}
+
+static int xmb_module_start(SceModule *mod)
+{
+    xmb_patch(mod);
+    return s_xmb_prev ? s_xmb_prev(mod) : 0;
+}
+
+/* hooks: XMB_FN_N functions of the net module; tramps: 2 words for each */
+int rcXmbNet(void *const *hooks, unsigned int *tramps)
+{
+    int k1 = pspSdkSetK1(0), ret = 0, i;
+    static int on;
+    if (on || sceKernelInitApitype() < 0x200 || !user_range_ok(hooks, XMB_FN_N * 4)
+        || !user_range_ok(tramps, XMB_FN_N * 8) || ((u32)tramps & 3)) {
+        ret = -1;
+    } else {
+        for (i = 0; i < XMB_FN_N; i++) {
+            s_xmb_hook[i] = (u32)hooks[i];
+            if (!user_range_ok(hooks[i], 4) || (s_xmb_hook[i] & 3)) ret = -1;
+        }
+    }
+    if (ret == 0) {
+        on = 1;
+        s_xmb_tramp = (u32 *)tramps;
+        s_xmb_prev = sctrlHENSetStartModuleHandler(xmb_module_start);
+        /* already loaded: vsh_module always, netconf if such a screen was opened */
+        for (i = 0; i < XMB_FN_N; i++) {
+            SceModule *m = (SceModule *)sceKernelFindModuleByName(s_xmb_fn[i].mod);
+            if (m) xmb_patch(m);
+        }
+        sctrlFlushCache();
+    }
+    log_msg("xmb network hooks: %d", ret);
+    pspSdkSetK1(k1);
+    return ret;
+}
+
 /* uid of the loaded inet module (a new one after the program reloads it), or 0 */
 int rcNetMod(int which)
 {

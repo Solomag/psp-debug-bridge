@@ -41,6 +41,10 @@ static int g_hooked;            /* game or homebrew: the term hooks are on (own 
 static int g_core;              /* the sceNet module hooked last: one we never hooked may hold an init we never saw */
 static volatile int g_load_pending; /* our module load timed out and goes on (across a step aside too) */
 static int g_own_first;         /* game or homebrew: the network was ours at start */
+static int g_xmb_hooked;        /* XMB: the system's network calls come to us (rcXmbNet) */
+static volatile int g_sys_ui;   /* XMB: a system network screen is open: hands off the Wi-Fi ... */
+static volatile int g_sys_idle; /* ... and our thread has let go of it */
+static int g_we_connected;      /* the access point connection is one we asked for */
 
 static struct {
     int wifi;          /* profile number, 0 = first saved one */
@@ -367,7 +371,81 @@ static int install_hooks(void)
     return ok;
 }
 
-/* sleep ms, but return early (1) once the program starts shutting the network down */
+/*
+ * XMB: the system's network screens. netconf adds its apctl handler when one
+ * opens (Network Settings, a connection dialog of the browser, ...): our thread
+ * drops its sockets and our connection first, so a scan or a connect of the
+ * system's finds the Wi-Fi free. It deletes the handler when the screen closes:
+ * we connect again, or serve on the connection the system kept.
+ */
+typedef int (*fn5)(int, int, int, int, int);
+static unsigned int g_xtramp[6][2] __attribute__((aligned(16)));
+#define XMB_REAL(i) ((fn5)(void *)g_xtramp[i])(a, b, c, d, e)
+#define XMB_ARGS int a, int b, int c, int d, int e
+
+static int xk_ui_open(XMB_ARGS)
+{
+    int t;
+    g_sys_ui = 1;
+    g_leaving = 1;
+    for (t = 0; t < 1200 && !g_sys_idle; t++)   /* a command in progress (fps) ends first */
+        sceKernelDelayThread(10 * 1000);
+    if (!g_sys_idle) log_msg("system network screen: not released in time");
+    t = XMB_REAL(0);
+    if (t < 0) g_sys_ui = 0;    /* no handler, so no delete would follow: don't stay off for good */
+    return t;
+}
+
+static int xk_ui_close(XMB_ARGS)
+{
+    int r = XMB_REAL(1);
+    g_sys_ui = 0;
+    return r;
+}
+
+/*
+ * vsh_module's own init / term while our stack is up: a second sceNetInit
+ * would reset it under us, and a term would take it from us. Answer 0.
+ */
+static int xk_keep(int i, const char *what, XMB_ARGS)
+{
+    int r = 0;
+    if (!g_net_mine) r = XMB_REAL(i);
+    log_msg("system %s: %s%08X", what, g_net_mine ? "ours stays, answered " : "", r);
+    return r;
+}
+static int xk_net_init(XMB_ARGS)   { return xk_keep(2, "sceNetInit", a, b, c, d, e); }
+static int xk_net_term(XMB_ARGS)   { return xk_keep(3, "sceNetTerm", a, b, c, d, e); }
+static int xk_apctl_init(XMB_ARGS) { return xk_keep(4, "sceNetApctlInit", a, b, c, d, e); }
+static int xk_apctl_term(XMB_ARGS) { return xk_keep(5, "sceNetApctlTerm", a, b, c, d, e); }
+
+static void install_xmb_hooks(void)
+{
+    static void *const h[6] = { (void *)xk_ui_open, (void *)xk_ui_close, (void *)xk_net_init,
+                                (void *)xk_net_term, (void *)xk_apctl_init, (void *)xk_apctl_term };
+    g_xmb_hooked = rcXmbNet(h, &g_xtramp[0][0]) == 0;
+}
+
+/* a system screen has the Wi-Fi: our sockets are closed, let the connection go and wait */
+static void system_aside(void)
+{
+    int t;
+    log_msg("system network screen: releasing the Wi-Fi");
+    if (g_we_connected) {
+        sceNetApctlDisconnect();
+        for (t = 0; t < 50 && net_state() > 0; t++)
+            sceKernelDelayThread(100 * 1000);
+        g_we_connected = 0;
+    }
+    g_sys_idle = 1;
+    while (g_sys_ui)
+        sceKernelDelayThread(200 * 1000);
+    g_sys_idle = 0;
+    g_leaving = 0;
+    if (g_sys_ui) g_leaving = 1;    /* opened again while we decided */
+    log_msg("system network screen closed");
+}
+
 static int nap(int ms)
 {
     for (; ms > 0 && !g_leaving; ms -= 100)
@@ -642,6 +720,7 @@ static int wifi_connect(void)
         log_msg("wifi: connect -> %08X", r);
         return r;
     }
+    g_we_connected = 1;
     int t, last = -1, seen_busy = 0;
     for (t = 0; t < 60 * 20; t++) {           /* 60 s */
         int st = 0;
@@ -688,7 +767,7 @@ static int wait_fd(int s, short ev, int ms)
 {
     for (;;) {
         if (g_leaving) return -1;
-        int step = (g_hooked && ms > 200) ? 200 : ms;
+        int step = ((g_hooked || g_xmb_hooked) && ms > 200) ? 200 : ms;
         SceNetInetPollfd p;
         p.fd = s; p.events = ev; p.revents = 0;
         int r = sceNetInetPoll(&p, 1, step);
@@ -874,10 +953,12 @@ static int server_thread(SceSize args, void *argp)
          * system's network is left as it was.
          */
         if (g_in_game) { install_hooks(); g_own_first = 1; }
+        else install_xmb_hooks();
     }
 
     for (;;) {
         if (g_leaving) {
+            if (g_xmb_hooked) { system_aside(); continue; }
             if (g_handover && ho_swap(HO_ASKED, HO_TAKEN)) { hand_over(); continue; }
             int aside = step_aside();
             if (g_handover == HO_ASKED) continue;   /* g_leaving stays set: hand over next */
@@ -902,7 +983,7 @@ static int server_thread(SceSize args, void *argp)
             int np = 1;
             p[0].fd = l; p[0].events = SCE_NET_INET_POLLIN; p[0].revents = 0;
             if (u >= 0) { p[1].fd = u; p[1].events = SCE_NET_INET_POLLIN; p[1].revents = 0; np = 2; }
-            int r = sceNetInetPoll(p, np, g_hooked ? 200 : 5000);
+            int r = sceNetInetPoll(p, np, g_hooked || g_xmb_hooked ? 200 : 5000);
             if (r < 0) {
                 /* game or homebrew: the stack may have gone away under our sockets */
                 if (g_hooked && ++poll_errors >= 3) break;
@@ -927,6 +1008,7 @@ static int server_thread(SceSize args, void *argp)
         if (u >= 0) sceNetInetClose(u);
         rcSetNet("?", g_shared);
         if (!g_leaving) {
+            g_we_connected = 0;
             log_msg(g_shared ? "wifi gone, waiting for the program" : "wifi lost, reconnecting");
             /*
              * Own network in a game or homebrew: a program that disconnected

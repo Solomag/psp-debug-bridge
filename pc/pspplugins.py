@@ -134,7 +134,7 @@ def advice(old: str, new: str, guard: bool, touched: str = "") -> str:
         return (f"NO automatic way back for {', '.join(early)}: it starts before pspdb. {by_hand} "
                 "To have it covered, move its line below pspdb's vsh line.")
     return ("If the XMB does not come up with it, switch the PSP off and on again: pspdb then puts the old list back "
-            "and restarts. Should that not help: " + by_hand[len("If the PSP does not boot: "):])
+            "and the XMB comes up without the plugins below pspdb; restart once more to have them again. Should that not help: " + by_hand[len("If the PSP does not boot: "):])
 
 
 # ------------------------------------------------------------------ the PSP
@@ -226,7 +226,8 @@ def show(p, text: str) -> None:
     names = pspfiles.listing(p, FOLDER)
     has = lambda path: pspfiles.find(names, path.rsplit("/", 1)[1]) is not None
     if has(FAILED):
-        print(f"\nThe last change was taken back: the PSP did not reach a working XMB with it.\n"
+        print(f"\nThe last change was taken back: the PSP did not reach a working XMB with it. "
+              "If plugins are missing now, restart the PSP once.\n"
               f"That list: {FAILED}")
     if has(TRYING):
         print("\nThe PSP is checking the last change: it is kept once the XMB has run for about 20 s.")

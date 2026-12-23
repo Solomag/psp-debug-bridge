@@ -7,8 +7,9 @@
  *   boot 1: our module_start renames .pspdb-armed to .pspdb-trying; once the
  *           XMB draws frames, .pspdb-trying is deleted: the new list is good.
  *   boot 2: .pspdb-trying is still there, so boot 1 never got to a working XMB:
- *           the old list goes back and the PSP restarts at once, because ARK has
- *           already read the bad list and would start the rest of it after us.
+ *           the old list goes back. ARK has already read the bad list, so the plugins
+ *           after ours are kept from starting; they run again from the next boot on.
+ * No restart here: a reset this early in the boot may cut the system's own writes to flash1.
  * Not covered: a plugin that hangs before ours in the list, pspdb itself off or
  * broken, a hang after the XMB was seen working, ARK's own list in its folder
  * or on ef0:. The state is the file's name, so each step is one rename; only putting the
@@ -127,19 +128,15 @@ void guard_boot(void)
         return;
     }
     if (exists(TRYING)) {
+        /* sctrlHENSetPluginHandler of ARK, not in the SDK; 0 in an old ARK: then the bad list goes on */
+        void *(*handler)(void *) = (void *)sctrlHENFindFunction("SystemControl", "SystemCtrlPrivate", 0x77E68D5F);
+        if (handler) handler(no_plugins);
         r = put_back();
-        log_msg("guard: the last boot did not reach a working XMB, old PLUGINS.TXT put back: %X", r);
+        log_msg("guard: the last boot did not reach a working XMB, old PLUGINS.TXT put back: %X, other plugins held: %X",
+                r, (unsigned int)handler);
         if (r < 0) return;                          /* tried again on the next boot */
         sceIoRemove(ARMED);
-        if (sceIoRemove(TRYING) < 0) return;        /* no restart: it could go on forever */
-        int (*cold)(int) = (void *)sctrlHENFindFunction("scePower_Service", "scePower", 0x0442D852);
-        /* sctrlHENSetPluginHandler of ARK, not in the SDK. The reset is carried out only once more
-         * of the system has started, and the rest of the bad list must not hang the PSP before that.
-         * (sctrlKernelExitVSH here hangs a PSP-3000.) */
-        void *(*handler)(void *) = (void *)sctrlHENFindFunction("SystemControl", "SystemCtrlPrivate", 0x77E68D5F);
-        if (cold && handler) handler(no_plugins);
-        log_msg("guard: restarting (%X), other plugins held (%X)", (unsigned int)cold, (unsigned int)handler);
-        if (cold) cold(0);
+        sceIoRemove(TRYING);
         return;
     }
     if (!exists(ARMED)) return;

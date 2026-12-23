@@ -95,8 +95,9 @@ class PluginsTest(unittest.TestCase):
         self.assertIn("cannot stop the PSP from booting", out)
         self.assertEqual((c.get(pl.ARMED), c.get(pl.PREV)), (TEXT, TEXT))
         self.plugins(FakePsp(c), "off", "clock")
-        # not booted in between: the way back is still the list that did boot
-        self.assertEqual((c.get(pl.ARMED), c.get(pl.PREV)), (TEXT, TEXT.replace(b"off", b"on")))
+        # not booted in between: the way back is still the list that did boot, less what is off since
+        self.assertEqual((c.get(pl.ARMED), c.get(pl.PREV)),
+                         (TEXT.replace(b"prx, 1", b"prx, off"), TEXT.replace(b"off", b"on")))
         self.assertIn("nothing to change", self.plugins(FakePsp(c), "off", "clock"))
         self.assertIn("  2  20", self.plugins(FakePsp(c), "history"))
         self.assertFalse([n for n in c.names(pl.FOLDER) if n.endswith(".new")])
@@ -168,6 +169,13 @@ class PluginsTest(unittest.TestCase):
         self.plugins(FakePsp(c), "off", "clock")
         self.plugins(FakePsp(c), "rollback")
         self.assertEqual((c.get(pl.LIST), c.get(pl.ARMED)), (TEXT, TEXT.replace(b"prx, 1", b"prx, off")))
+
+    def test_new_build_of_a_plugin_that_is_off_when_another_changes(self):
+        for first in ("off", "remove"):
+            c = card()
+            self.plugins(FakePsp(c), first, "clock")
+            self.plugins(FakePsp(c), "install", self.prx, "vsh")
+            self.assertEqual(c.get(pl.ARMED), TEXT.replace(b"prx, 1", b"prx, off"))
 
     def test_install_folder_with_only_a_helper_changed(self):
         d = self.root / "tool"

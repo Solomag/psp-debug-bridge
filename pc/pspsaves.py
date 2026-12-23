@@ -254,6 +254,8 @@ def restore(p, store: Path, save: str, ref: str, ark: bool) -> None:
         print(f"{save}: the save as it is now is version {kept.stamp}" + (" (just copied)" if made else ""))
     target, new, old = f"{SAVEDATA}/{now or save}", f"{SAVEDATA}/{NEW}{save}", f"{SAVEDATA}/{OLD}{save}"
     want = (v.files, sorted(v.dirs))
+    # not `last`: that is the save from before by now
+    again = f"`pspdb saves restore {save} {v.stamp}{' ark' if is_ark(save) else ''}`"
     try:
         p.mkdir(new)
         for d in v.dirs:
@@ -265,13 +267,13 @@ def restore(p, store: Path, save: str, ref: str, ark: bool) -> None:
         if (got, sorted(dirs)) != want:
             raise Error(f"{save}: what arrived on the PSP is not the version sent; the save was not touched")
         if kept and snapshot(p, target) != (kept.files, kept.dirs):
-            raise Error(f"{save} changed meanwhile; not touched, try again")
-    except Exception:
+            raise Error(f"{save} changed meanwhile; not touched")
+    except Exception as e:
         try:
             delete_ours(p, NEW + save)
         except Exception:
             print("note: an unfinished copy is left on the PSP; `pspdb saves repair` removes it")
-        raise
+        raise Error(f"{e}\nthe save on the PSP is as it was; to try again: {again}")
     try:
         if now:
             pspfiles.swap(p, new, target, old)
@@ -281,7 +283,7 @@ def restore(p, store: Path, save: str, ref: str, ark: bool) -> None:
         if (got, sorted(dirs)) != want:
             raise Error(f"{save}: reads back differently after the restore")
     except Exception as e:
-        raise Error(f"{e}\nthe restore of {save} was cut short: run `pspdb saves repair`, then try again."
+        raise Error(f"{e}\nthe restore of {save} was cut short: run `pspdb saves repair`, then {again}."
                     + (f" The save from before it is version {kept.stamp} on this PC" if kept else ""))
     if now:
         try:

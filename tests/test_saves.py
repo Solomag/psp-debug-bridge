@@ -216,6 +216,20 @@ class SavesTest(unittest.TestCase):
         self.assertEqual(self.content(self.versions()[-1]), V2)
         self.assertEqual(again.under(f"{S}/{NAME}"), {"DATA.BIN": b"fresh"})
 
+    def test_a_cut_restore_names_the_version(self):
+        for n in range(200):
+            c = self.two_versions()
+            stamp = self.versions()[0].stamp
+            p = FakePsp(c)
+            p.cut = (n, LOST, True)
+            try:
+                self.saves(p, "restore", NAME, "1")
+            except pspdb.PspError as e:
+                if "restore " in str(e):
+                    self.assertIn(f"restore {NAME} {stamp}`", str(e))
+                    return
+        self.fail("never cut in the middle")
+
     def test_restore_refuses(self):
         c = self.two_versions()
         before = dict(c.items)

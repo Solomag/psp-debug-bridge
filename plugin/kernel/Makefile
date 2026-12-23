@@ -1,5 +1,5 @@
 TARGET = pspdb
-OBJS = main.o usb.o usb_link.o psplink.o crash.o crash_asm.o meminfo.o macro.o
+OBJS = main.o usb.o usb_link.o psplink.o crash.o crash_asm.o meminfo.o macro.o prof.o
 
 BUILD_PRX = 1
 PRX_EXPORTS = exports.exp

@@ -69,6 +69,9 @@ Usage (python -X utf8 pspdb.py ...):
                                 game's ID: PATH on the PSP (ms0:/...; PATH.bak keeps the original,
                                 e.g. ms0:/SEPLUGINS/TempAR/CHEAT.DB) or a file on the PC
                                 (scan keeps its state in pspdb-scan.bin in the current folder)
+  pspdb profile [SECONDS]       where the running program spends its time (default 5 s): the hottest functions,
+                                and a file for speedscope.app. --elf app.elf names functions and lines
+                                (else module + offset); --rate HZ (1000), --thread NAME, --out FILE, --json
   pspdb trace start [KB]        record allocations from now on (KB: buffer size in kernel memory)
   pspdb trace stop|status       stop recording / how many records, dropped, hooks
   pspdb trace [show] [FILE.json]  the records in order (and saved as JSON); trace=1 in pspdb.ini
@@ -1684,12 +1687,14 @@ def make_parser() -> argparse.ArgumentParser:
     ap.add_argument("--host0", help="PSPLink: usbhostfs_pc's root folder (fast put)")
     ap.add_argument("--port", type=int, help="PSPLink: usbhostfs_pc's base port (its -b, pspsh -p)")
     ap.add_argument("--ms", type=int, default=300, help="press length, ms (games miss shorter ones)")
-    ap.add_argument("--json", action="store_true", help="symbolize: machine-readable output")
+    ap.add_argument("--json", action="store_true", help="symbolize, profile: machine-readable output")
     ap.add_argument("--all", action="store_true", help="symbolize: every crash in the log")
-    ap.add_argument("--module", default="", help="symbolize: the module your ELF is")
+    ap.add_argument("--module", default="", help="symbolize, profile: the module your ELF is")
     ap.add_argument("--db", help="cheat: the CWCheat database to add the code to")
-    ap.add_argument("--elf", help="test: your unstripped ELF, for the call stack of a crash")
-    ap.add_argument("--out", help="test: folder for result.json and pictures (default test-out/NAME)")
+    ap.add_argument("--elf", help="test, profile: your unstripped ELF, to name functions")
+    ap.add_argument("--out", help="test: folder for result.json and pictures (default test-out/NAME); profile: file")
+    ap.add_argument("--rate", type=int, default=1000, help="profile: samples per second")
+    ap.add_argument("--thread", default="", help="profile: only threads whose name contains this")
     ap.add_argument("--timeout", type=float, help="test: seconds for the whole test")
     ap.add_argument("--update", action="store_true", help="test: save the screen as the reference pictures")
     ap.add_argument("cmd")
@@ -1906,7 +1911,7 @@ def run_line(p: "Psp", words: list[str], ms: int) -> None:
     if o.cmd in ("script", "find", "test", "symbolize"):
         raise PspError(f"{o.cmd} cannot run inside a script")
     try:
-        p.db = o.db
+        p.db, p.opts = o.db, o
         rc = command(p, o.cmd, o.args, o.ms)
     except (OSError, ValueError, struct.error, zlib.error) as e:
         p.close()
@@ -2256,6 +2261,12 @@ def command(p: "Psp", cmd: str, args: list[str], ms: int) -> int:
                 Path(rest[0]).write_text(json.dumps({"status": s, "records": recs}, indent=1))
             print("\n".join(trace_text(recs)))
             print(f"{len(recs)} records, {s['dropped']} dropped" + (f"; saved to {rest[0]}" if rest else ""))
+    elif cmd == "profile":
+        pspprof = sibling("pspprof")
+        try:
+            pspprof.command(p, args, p.opts)
+        except (pspprof.ProfError, pspprof.pspsym.SymError) as e:
+            raise PspError(str(e)) from None
     elif cmd == "load":
         if not args or len(args) > 2 or (len(args) == 2 and args[1] != "stop"):
             raise PspError("usage: pspdb load PSP_PATH.prx [stop]")
@@ -2420,7 +2431,7 @@ def main(argv: list[str]) -> int:
         return run_test(o)
     p = Psp(o.ip, o.link)
     try:
-        p.db = o.db
+        p.db, p.opts = o.db, o
         if command(p, o.cmd, o.args, o.ms) == 2:
             ap.print_help()
             return 2

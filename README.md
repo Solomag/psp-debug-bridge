@@ -282,6 +282,23 @@ With `trace=1` in `pspdb.ini` the hooks go in when ARK loads the plugin, which i
 
 The trace's hooks are tried at start and logged in `pspdb.log` (`trace: N functions hooked`; a function that starts with a branch is left alone and logged).
 
+## Profiler
+
+`pspdb profile` shows in which functions a program on the PSP spends its time. A hardware timer of the PSP notes 1000 times per second where the CPU is; the PC reads the samples afterwards and names them.
+
+```
+pspdb profile 5 --elf app.elf          # 5 s; functions and lines from your unstripped ELF (build with -g)
+pspdb profile 5                        # without an ELF: module + offset
+pspdb profile 10 --rate 200 --thread user_main   # fewer samples, one thread only
+```
+
+It prints the hottest functions and writes `pspdb-profile.speedscope.json` (`--out FILE`): drop it on [speedscope.app](https://www.speedscope.app). `--json` prints the table for tools. If the program's module has another name than the ELF, add `--module NAME`; if the ELF is another build than the one running, a note says so.
+
+- **It is a flat profile.** "self" is the time in the function itself, not in what it calls. A caller is shown only where it is certain: the function that made a system call, and the caller of a function that itself calls nothing. No other stacks are guessed.
+- Percentages are shares of the measured time, so idle time counts; it is shown separately. Code that runs with interrupts disabled shows up where it enables them again. Kernel code is grouped by module (`[kernel] NAME`). Only the main CPU is measured, not the GE or the Media Engine.
+- Samples wait in kernel memory (16 bytes each, 80 KB for 5 s at 1000 per second), so nothing is taken from the program and the link is silent while measuring. With too little free kernel memory the rate goes down and a note says so. At most 65536 samples; `--rate` 10 to 10000.
+- It needs firmware 6.60 or 6.61 and one free hardware timer of the four.
+
 ## Memory scanner
 
 Find where a game keeps a value (health, money, ammo), change it, hold it, or turn it into a CWCheat code. The search runs on the PC; the PSP only sends its memory, so nothing is taken from the game.

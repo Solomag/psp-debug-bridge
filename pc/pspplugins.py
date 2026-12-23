@@ -21,6 +21,9 @@ from pspfiles import Error
 FOLDER = "ms0:/SEPLUGINS"
 LIST = FOLDER + "/PLUGINS.TXT"
 PREV, ARMED, TRYING, FAILED = (LIST + s for s in (".pspdb-prev", ".pspdb-armed", ".pspdb-trying", ".pspdb-failed"))
+# .pspdb-trying is there for minutes although the XMB works: guard.c could not put the old list back
+HELD = ("If plugins are missing although the XMB works, the PSP could not put the old list back (Memory Stick "
+        "full?) and holds them: free some space, then `pspdb plugins rollback`, not `confirm`.")
 HISTORY = Path(__file__).resolve().parent.parent / "plugins-history"
 OURS = "pspdb/pspdb.prx"
 ON = ("on", "1", "true", "enabled")
@@ -134,7 +137,7 @@ def advice(old: str, new: str, guard: bool, touched: str = "") -> str:
         return (f"NO automatic way back for {', '.join(early)}: it starts before pspdb. {by_hand} "
                 "To have it covered, move its line below pspdb's vsh line.")
     return ("If the XMB does not come up with it, switch the PSP off and on again: pspdb then puts the old list back "
-            "and restarts. Should that not help: " + by_hand[len("If the PSP does not boot: "):])
+            "and the XMB comes up without the plugins below pspdb; restart once more to have them again. Should that not help: " + by_hand[len("If the PSP does not boot: "):])
 
 
 # ------------------------------------------------------------------ the PSP
@@ -179,8 +182,8 @@ def apply(p, old: str, new: str, changed_file: str = "", upload: Callable[[], No
         names = pspfiles.listing(p, FOLDER)
     else:
         raise Error("the PSP is still checking the change before this one (it needs the XMB running for about "
-                    "20 s after the reboot). If the XMB hangs: `pspdb plugins rollback`; if it works and this "
-                    "message stays: `pspdb plugins confirm`")
+                    "20 s after the reboot). If the XMB hangs: `pspdb plugins rollback`; if it works with all its "
+                    f"plugins and this message stays: `pspdb plugins confirm`. {HELD}")
     kept = ""
     if old:                                 # else there is no list: nothing to keep or go back to
         kept = f"the old list: {HISTORY / (keep(encode(old)) + '.txt')}"
@@ -226,10 +229,12 @@ def show(p, text: str) -> None:
     names = pspfiles.listing(p, FOLDER)
     has = lambda path: pspfiles.find(names, path.rsplit("/", 1)[1]) is not None
     if has(FAILED):
-        print(f"\nThe last change was taken back: the PSP did not reach a working XMB with it.\n"
+        print(f"\nThe last change was taken back: the PSP did not reach a working XMB with it. "
+              "If plugins are missing now, restart the PSP once.\n"
               f"That list: {FAILED}")
     if has(TRYING):
-        print("\nThe PSP is checking the last change: it is kept once the XMB has run for about 20 s.")
+        print("\nThe PSP is checking the last change: it is kept once the XMB has run for about 20 s.\n"
+              + HELD)
     elif has(ARMED):
         print("\nChanged since the last boot: the next start of the XMB checks the list.")
 
@@ -416,6 +421,9 @@ def confirm_cmd(p) -> None:
     for f in left:
         p.delete(f)
     print("ok, the list stays as it is" if left else "nothing to confirm")
+    if TRYING in left:
+        print("If plugins were missing in the XMB just now, this list may hang the PSP: "
+              "run `pspdb plugins rollback` before you restart it.")
 
 
 def run(p, args: list[str]) -> None:

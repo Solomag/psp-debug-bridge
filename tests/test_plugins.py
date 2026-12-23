@@ -300,6 +300,19 @@ class PluginsTest(unittest.TestCase):
         c.put(pl.PREV, b"vsh, clock.prx, on\n")
         self.refused(FakePsp(c), "does not start pspdb", "rollback")
 
+    def test_held_because_the_old_list_was_not_put_back(self):
+        """the XMB works only because the plugins are held: `confirm` must not look like the way on"""
+        c = card(TEXT + b"vsh, hangs.prx, on\r\n")
+        c.put(pl.TRYING, TEXT)
+        c.put(pl.PREV, TEXT)
+        self.assertIn("`pspdb plugins rollback`, not `confirm`", self.plugins(FakePsp(c)))
+        with self.assertRaises(pspdb.PspError) as e:
+            self.plugins(FakePsp(c), "off", "clock")
+        self.assertIn("`pspdb plugins rollback`, not `confirm`", str(e.exception))
+        self.assertIn("rollback` before you restart", self.plugins(FakePsp(c), "confirm"))
+        self.plugins(FakePsp(c), "rollback")
+        self.assertEqual(c.get(pl.LIST), TEXT)
+
     def test_confirm(self):
         c = card()
         self.plugins(FakePsp(c), "off", "clock")

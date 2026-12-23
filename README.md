@@ -367,7 +367,7 @@ pspdb plugins history                      # every list pspdb replaced, kept in 
 
 The last word of `install` says where the plugin loads: `vsh` (the XMB), `umd` and `game` (games), `homebrew`, `pops` (PS1), `always`, or a game ID; several with commas. `install` also takes a folder with one `.prx`; other files that are already on the PSP (settings) are left alone. A `.prx` that is replaced or deleted is kept on the PC in `plugins-history/files/`. The history does not tell PSPs apart: with several, look before you use `rollback` with a number.
 
-**If the PSP does not boot after a change,** switch it off and on again. pspdb leaves the old list next to the new one. On the first boot it waits for the XMB to run for about 20 seconds; if that never happened, the second boot puts the old list back and restarts the PSP. If the PSP hangs on that boot too (a plugin that hangs while it is being loaded, or an ARK too old to hold the other plugins back), switch it off and on once more: the old list is already in place. After that `pspdb plugins` says that the change was taken back.
+**If the PSP does not boot after a change,** switch it off and on again. pspdb leaves the old list next to the new one. On the first boot it waits for the XMB to run for about 20 seconds; if that never happened, the second boot puts the old list back and starts none of the plugins below pspdb, so that the PSP gets to the XMB. Restart it once more and the old plugins run again. If the PSP hangs on the second boot too (a plugin that hangs while it is being loaded, or an ARK too old to hold the other plugins back), switch it off and on once more: the old list is already in place. After that `pspdb plugins` says that the change was taken back.
 
 This does not help when:
 

@@ -120,6 +120,16 @@ class Profile(unittest.TestCase):
         self.assertEqual({t["name"]: t["samples"] for t in r["threads"]},
                          {"idle0": 6, "user_main": 2, "(interrupt)": 1, "(ended thread 88309990)": 1})
 
+    def test_a_programs_own_idle_thread_counts(self):
+        r = measure(FakePsp([user(4, thread=IDLE)] * 3 + [(KERNEL, 0, IDLE, 0)]))
+        self.assertEqual((r["idle_percent"], r["functions"][0]["samples"]), (25.0, 3))
+
+    def test_no_thread_list(self):
+        psp = FakePsp([user(4)])
+        psp.threads = {}
+        with self.assertRaisesRegex(pspprof.ProfError, "list its threads"):
+            measure(psp)
+
     def test_thread_filter(self):
         psp = FakePsp([user(4)] * 2 + [user(0x40, thread=0x88302000)] * 2,
                       {MAIN: "user_main", 0x88302000: "audio"})
@@ -150,6 +160,7 @@ class Profile(unittest.TestCase):
             psp = FakePsp([], fail={pspprof.START: code})
             with self.assertRaisesRegex(pspprof.ProfError, why):
                 pspprof.collect(psp, 1, 1000, sleep=lambda s: None)
+            self.assertEqual(psp.ops[-1][0], pspprof.FREE)
 
     def test_wrong_build(self):
         psp = FakePsp([user(4)])

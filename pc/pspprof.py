@@ -57,6 +57,8 @@ def _threads(p) -> dict[int, str]:
     for ctx, _uid, name in THREAD.iter_unpack(data[:len(data) // THREAD.size * THREAD.size]):
         if ctx:
             out[ctx] = name.split(b"\0", 1)[0].decode("latin-1")
+    if not out:
+        raise ProfError("profile: the PSP could not list its threads")
     return out
 
 
@@ -71,17 +73,17 @@ def _modules(p) -> list[dict]:
 
 
 def collect(p, seconds: float, rate: int, sleep=time.sleep) -> dict:
-    """Measure: {samples, seconds, rate, asked_rate, threads, modules}"""
+    """Measure: {samples, seconds, rate (measured), set_rate (by the plugin), threads, modules}"""
     threads, modules = _threads(p), _modules(p)
     want = math.ceil(seconds * rate)
-    _ask(p, START, rate, want)
     try:
+        _ask(p, START, rate, want)
         sleep(seconds + 0.05)
         _ask(p, STOP)
         st = _ask(p, STATUS)[1]
         if len(st) < 20:
             raise ProfError("profile: bad status from the PSP")
-        _running, count, capacity, _rate, us = struct.unpack("<5I", st[:20])
+        _running, count, capacity, set_rate, us = struct.unpack("<5I", st[:20])
         if not capacity:
             raise ProfError("profile: the PSP switched programs during the measurement")
         data = _ask(p, READ)[1]
@@ -100,7 +102,7 @@ def collect(p, seconds: float, rate: int, sleep=time.sleep) -> dict:
     if not count or not us:
         raise ProfError("profile: no samples (did the timer start? see pspdb log)")
     return {"samples": list(SAMPLE.iter_unpack(data)), "seconds": us / 1e6, "rate": count / (us / 1e6),
-            "asked_rate": rate, "threads": threads, "modules": after}
+            "set_rate": set_rate, "threads": threads, "modules": after}
 
 
 # ---------------------------------------------------------------- addresses
@@ -118,7 +120,7 @@ def _links(ins: int) -> bool:
 
 
 class Names:
-    """address -> frame. A frame is (function, module, line or None, file or None)."""
+    """address -> frame. A frame is (function, module, file or None, line or None)."""
 
     def __init__(self, modules: list[dict], elf: pspsym.Elf | None = None, module: str = ""):
         self.modules, self.elf, self.base, self.mod = modules, elf, 0, None
@@ -211,9 +213,14 @@ def check_build(p, names: Names, pcs: Counter) -> str | None:
 
 # ---------------------------------------------------------------- report
 
+def _idle(thread: str, pc: int) -> bool:
+    """the kernel's idle threads; a program may name its own thread so"""
+    return bool(pc & 0x80000000 and re.fullmatch(r"idle\d*", thread))
+
+
 def analyze(run: dict, names: Names, thread: str = "") -> dict:
     """The machine format; `stacks` (one per counted sample) is for speedscope and not printed."""
-    total = len(run["samples"])
+    total, idle = len(run["samples"]), 0
     by_thread, functions, calls = Counter(), Counter(), Counter()
     places: dict[str, Counter] = {}
     stacks: list[tuple[str, list[tuple]]] = []
@@ -221,9 +228,10 @@ def analyze(run: dict, names: Names, thread: str = "") -> dict:
     for pc, ra, ctx, caller in run["samples"]:
         name = run["threads"].get(ctx, f"(ended thread {ctx:08X})") if ctx else INTERRUPT
         by_thread[name] += 1
+        idle += _idle(name, pc)
         if thread and thread.lower() not in name.lower():
             continue
-        if not thread and re.fullmatch(r"idle\d*", name):
+        if not thread and _idle(name, pc):
             continue
         key = (pc, ra, caller)
         if key not in cache:
@@ -254,7 +262,6 @@ def analyze(run: dict, names: Names, thread: str = "") -> dict:
         m = names.module(hot)
         rows.append({"function": fn, "module": module, "samples": n, "percent": pct(n), "file": file, "line": line,
                      "address": f"0x{hot:08X}", "offset": f"0x{(hot & 0x1FFFFFFF) - m['start']:X}" if m else None})
-    idle = sum(n for t, n in by_thread.items() if re.fullmatch(r"idle\d*", t))
     return {"format": 1, "samples": total, "seconds": round(run["seconds"], 3), "rate": round(run["rate"], 1),
             "idle_percent": pct(idle), "thread": thread or None, "functions": rows,
             "threads": [{"name": t, "samples": n, "percent": pct(n)} for t, n in by_thread.most_common()],
@@ -344,7 +351,8 @@ def command(p, args: list[str], o) -> None:
     names = Names(run["modules"], elf, o.module)
     notes = []
     if run["rate"] < 0.9 * o.rate:
-        notes.append(f"{run['rate']:.0f} samples per second instead of {o.rate} (little free kernel memory)")
+        why = "little free kernel memory" if run["set_rate"] < o.rate else "interrupts were off for part of the time"
+        notes.append(f"{run['rate']:.0f} samples per second instead of {o.rate} ({why})")
     if elf and (why := check_build(p, names, Counter(s[0] for s in run["samples"]))):
         notes.append(why)
     result = analyze(run, names, o.thread)

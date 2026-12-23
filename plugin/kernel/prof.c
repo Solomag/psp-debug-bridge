@@ -155,6 +155,7 @@ static int prof_start(unsigned int rate, unsigned int want)
         prof_free();
         return RC_PROF_ERR_BUSY;
     }
+    log_msg("prof: %d Hz, %d samples", rate, want);     /* before the timer runs: it writes to the Memory Stick */
     r = t_prescale(s_timer, 1, 48);         /* 48 MHz / 48: counts microseconds */
     s_t0 = s_t1 = sceKernelGetSystemTimeLow();
     s_running = 1;
@@ -164,7 +165,6 @@ static int prof_start(unsigned int rate, unsigned int want)
         prof_free();
         return r;
     }
-    log_msg("prof: %d Hz, %d samples", rate, want);
     return (int)want;
 }
 
@@ -173,6 +173,8 @@ static int prof_threads(int first, rc_prof_thread *out, int max)
 {
     static SceUID ids[PROF_MAX_THREADS];
     int n = 0, i, k = 0;
+    if (first < 0)
+        return 0;
     if (sceKernelGetThreadmanIdList(SCE_KERNEL_TMID_Thread, ids, PROF_MAX_THREADS, &n) < 0)
         return -1;
     if (n > PROF_MAX_THREADS) n = PROF_MAX_THREADS;

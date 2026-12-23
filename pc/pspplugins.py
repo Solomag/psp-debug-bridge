@@ -11,6 +11,7 @@ list back. order() tells whether pspdb would be running before the plugin that h
 from __future__ import annotations
 
 import re
+import time
 from pathlib import Path
 from typing import Callable, NamedTuple
 
@@ -155,14 +156,9 @@ def keep(data: bytes) -> str:
     have = stamps()
     if have and (HISTORY / f"{have[-1]}.txt").read_bytes() == data:
         return have[-1]
-    stamp = pspfiles.new_stamp(HISTORY, ".txt")
+    stamp = pspfiles.new_stamp(have)
     pspfiles.write_local(HISTORY / f"{stamp}.txt", data)
     return stamp
-
-
-def present(p, path: str) -> bool:
-    folder, _, name = path.rpartition("/")
-    return pspfiles.find(pspfiles.listing(p, folder), name) is not None
 
 
 def apply(p, old: str, new: str, changed_file: str = "", upload: Callable[[], None] | None = None) -> bool:
@@ -172,12 +168,22 @@ def apply(p, old: str, new: str, changed_file: str = "", upload: Callable[[], No
     guard = pspfiles.supported(p)
     names = pspfiles.listing(p, FOLDER)
     has = lambda path: pspfiles.find(names, path.rsplit("/", 1)[1]) is not None
-    if has(TRYING):
+    for attempt in range(20):               # `pspdb wait` returns before the 20 s are over
+        if not has(TRYING):
+            break
+        if attempt == 0:
+            print("waiting for the PSP to finish checking the change before this one")
+        time.sleep(2)
+        names = pspfiles.listing(p, FOLDER)
+    else:
         raise Error("the PSP is still checking the change before this one (it needs the XMB running for about "
                     "20 s after the reboot); try again, or `pspdb plugins confirm`")
-    stamp = keep(encode(old))
-    pspfiles.put_whole(p, encode(old), PREV)
-    if guard:
+    kept = ""
+    if old:                                 # else there is no list: nothing to keep or go back to
+        kept = f"the old list: {HISTORY / (keep(encode(old)) + '.txt')}"
+        before = switch(old, lambda x: same_file(x.path, changed_file), False)[0] if changed_file else old
+        pspfiles.put_whole(p, encode(before), PREV)
+    if guard and old:
         # an unproven change already: the list to go back to is still the one from before it
         base = decode(p.get_file(ARMED)) if has(ARMED) else old
         back = switch(base, lambda x: same_file(x.path, changed_file), False)[0] if changed_file else base
@@ -191,9 +197,10 @@ def apply(p, old: str, new: str, changed_file: str = "", upload: Callable[[], No
         try:
             pspfiles.put_whole(p, encode(new), LIST)
         except Exception as e:
-            raise Error(f"{e}\nPLUGINS.TXT may not have been written; check `pspdb plugins`. "
-                        f"The old list: {HISTORY / (stamp + '.txt')}")
-        print(f"the old list is kept: {HISTORY / (stamp + '.txt')}, and on the PSP {PREV.rsplit('/', 1)[1]}")
+            raise Error(f"{e}\nPLUGINS.TXT may not have been written: check `pspdb plugins`, or put the old one "
+                        f"back with `pspdb plugins rollback`. {kept}")
+        if kept:
+            print(f"{kept} (on the PSP: {PREV.rsplit('/', 1)[1]})")
     return guard
 
 
@@ -263,7 +270,7 @@ def install_cmd(p, text: str, src: str, where: str) -> None:
     files: dict[str, bytes] = {}
     if re.match(r"ms0:/", src, re.I):
         target = src
-        if not present(p, target):
+        if not pspfiles.exists(p, target):
             raise Error(f"no {target} on the PSP")
     else:
         path = Path(src)
@@ -292,16 +299,10 @@ def install_cmd(p, text: str, src: str, where: str) -> None:
     # what of it is on the card already? Settings there stay; a .prx is brought up to date
     send, replaced = {}, []
     for f, data in files.items():
-        folder, _, name = f.rpartition("/")
-        try:
-            on_card = present(p, f)
-        except Exception:
-            p.ping()                        # the folder is not there; or the link is gone
-            on_card = False
-        if on_card:
+        if pspfiles.exists(p, f):
             if p.get_file(f) == data:
                 continue
-            if not name.lower().endswith(".prx"):
+            if not f.lower().endswith(".prx"):
                 print(f"kept as it is on the PSP: {f}")
                 continue
             replaced.append(f)
@@ -346,7 +347,7 @@ def remove_cmd(p, text: str, name: str, files: bool) -> None:
     if files:
         if not re.match(r"ms0:/", path, re.I):
             raise Error(f"{path} is not on the Memory Stick: only the lines are removed")
-        if present(p, path):
+        if pspfiles.exists(p, path):
             save_prx(p, path)
             p.delete(path)
             print(f"deleted {path} (other files in its folder stay)")
@@ -402,7 +403,8 @@ def run(p, args: list[str]) -> None:
             or op == "remove" and (len(rest) == 1 or rest[1:] == ["files"])
             or op == "rollback" and len(rest) <= 1):
         raise Error(USAGE)
-    text = decode(p.get_file(LIST))
+    # rollback: also when the list is gone
+    text = "" if op == "rollback" and not pspfiles.exists(p, LIST) else decode(p.get_file(LIST))
     if op == "list":
         show(p, text)
     elif op in ("on", "off"):

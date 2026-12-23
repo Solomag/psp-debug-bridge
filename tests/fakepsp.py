@@ -97,6 +97,7 @@ class FakePsp(pspdb.Psp):
         self.card, self.old, self.mode = card, old, mode
         self.count, self.cut, self.down = 0, None, False
         self.log = []
+        self.busy = None                # called with (cmd, path): True = refuse it as busy
         self.before = None              # called with (cmd, path) ahead of each request
 
     def connect(self):
@@ -122,6 +123,8 @@ class FakePsp(pspdb.Psp):
         if how == HALF and cmd == pspdb.CMD_PUTFILE:
             self.card.put(path, rest[a:a + b // 2])
             raise OSError("link lost")
+        if self.busy and self.busy(cmd, path):
+            return struct.pack("<IiI", pspdb.RESP_MAGIC, pspdb.ERR_BUSY, 0)
         st, out, chunked = self.run_cmd(cmd, a, b, c, rest, path)
         if how:
             return b""
@@ -158,6 +161,12 @@ class FakePsp(pspdb.Psp):
                 assert card.key(path.rsplit("/", 1)[0]) is not None
                 card.items[path] = None
             return 0, b"", False
+        if cmd == 20 and self.old != "very":
+            d = card.get(path)
+            if d is None:
+                return NOT_FOUND, b"", False
+            card.put(rest[a:a + b].decode(), d)
+            return len(d), b"", False
         if cmd == 45 and not self.old:
             if not a and not b:
                 return -2, b"", False

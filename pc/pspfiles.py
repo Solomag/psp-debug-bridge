@@ -11,7 +11,7 @@ import struct
 import time
 from pathlib import Path
 
-CMD_RENAME, CMD_HASH = 45, 46       # rc_protocol.h
+CMD_COPY, CMD_RENAME, CMD_HASH = 20, 45, 46      # rc_protocol.h
 PATH_MAX = 199                      # bytes; the plugin drops the link on a longer one (cmds.c)
 NOT_FOUND = 0x80010002
 BAD_NAME = re.compile(r'[<>:"/\\|?*\x00-\x1f\ufffd]|[. ]$|^$|^(con|prn|aux|nul|com\d|lpt\d)(\.|$)', re.I)
@@ -57,6 +57,17 @@ def find(names, name: str) -> str | None:
     return next((n for n in names if n.lower() == name.lower()), None)
 
 
+def exists(p, path: str) -> bool:
+    """looked up folder by folder: a listing that fails for another reason is an error, not a no"""
+    at, *parts = path.split("/")
+    for part in parts:
+        name = find(listing(p, at), part)
+        if name is None:
+            return False
+        at += "/" + name
+    return True
+
+
 def sha1(p, path: str) -> tuple[int, str]:
     """(size, SHA-1) of a file, read on the PSP"""
     enc = encoded(path)
@@ -93,9 +104,6 @@ def rename(p, old: str, new: str, replace: bool = False) -> None:
 
 def put_whole(p, data: bytes, path: str) -> None:
     """write a file so that `path` is either the old one or the whole new one"""
-    if not supported(p):
-        p.put_file(data, path)
-        return
     tmp = path + ".new"
     encoded(tmp)
     try:
@@ -106,7 +114,23 @@ def put_whole(p, data: bytes, path: str) -> None:
         except Exception:
             pass
         raise
-    rename(p, tmp, path, replace=True)
+    if supported(p):
+        rename(p, tmp, path, replace=True)
+        return
+    # an older plugin: the PSP copies it over by itself, a lost link cannot cut that short
+    a, b = encoded(tmp), encoded(path)
+    try:
+        st, _ = p.request(CMD_COPY, len(a), len(b), extra=a + b)
+    except Exception:
+        p.close()                       # sent, no answer: the comparison below tells
+        time.sleep(1)
+        st = 0
+    if st == -1:                        # older still, without COPY; it did not read the names either
+        p.close()
+        p.put_file(data, path)
+    elif st < 0 or p.get_file(path) != data:
+        raise Error(f"{path} was not written properly ({st & 0xFFFFFFFF:#x}); the whole new one is {tmp}")
+    p.delete(tmp)
 
 
 def write_local(path: Path, data: bytes) -> None:
@@ -124,14 +148,14 @@ def digest(data: bytes) -> str:
     return hashlib.sha1(data).hexdigest()
 
 
-def new_stamp(folder: Path, suffix: str = "") -> str:
-    """the time now, not yet used in folder"""
-    stamp = base = time.strftime("%Y-%m-%d_%H%M%S")
-    n = 2
-    while (folder / (stamp + suffix)).exists():
-        stamp = f"{base}-{n}"
-        n += 1
-    return stamp
+def new_stamp(used: list[str]) -> str:
+    """the time now; if that would not sort after all used ones (the same second, or the clock went
+    back), the last one with a number added"""
+    now, last = time.strftime("%Y-%m-%d_%H%M%S"), max(used, default="")
+    if now > last:
+        return now
+    base, _, n = last.partition("_")[2].partition("-")
+    return f"{last[:10]}_{base}-{int(n or 1) + 1:03}"
 
 
 def stamp_text(stamp: str) -> str:

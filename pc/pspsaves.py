@@ -23,7 +23,8 @@ SAVEDATA = "ms0:/PSP/SAVEDATA"
 MANIFEST = "pspdb-save.json"
 STAMP = re.compile(r"\d{4}-\d\d-\d\d_\d{6}(-\d+)?")
 # folders of a restore under way, next to the save (a rename cannot leave its folder); the names do
-# not begin with a game ID, so no game takes them for a save of its own
+# not begin with a game ID, so no game takes them for a save of its own.
+# OLD is always whole and may be the only copy on the card; NEW may be half there and can always go
 NEW, OLD = "_pspdb_new_", "_pspdb_old_"
 
 USAGE = """usage: pspdb saves                             the saves on the PSP
@@ -137,7 +138,7 @@ def backup(p, store: Path, save: str, why: str = "", folder: str = "") -> tuple[
     home.mkdir(parents=True, exist_ok=True)
     for old in home.glob(".part*"):
         shutil.rmtree(old, ignore_errors=True)
-    stamp = pspfiles.new_stamp(home)
+    stamp = pspfiles.new_stamp([d.name for d in home.iterdir() if STAMP.fullmatch(d.name)])
     part = home / f".part-{stamp}"
     known = {v.files[rel][1]: (v, rel) for v in have for rel in v.files}
     copied, sfo = 0, b""
@@ -192,6 +193,15 @@ def delete_ours(p, folder: str) -> None:
     p.delete(remote)
 
 
+def drop_old(p, save: str) -> None:
+    """the save from before a restore: first it gets the name of what can go, so that a deletion cut
+    short does not leave half a save under the name of a whole one"""
+    if pspfiles.find(pspfiles.listing(p, SAVEDATA), NEW + save):
+        delete_ours(p, NEW + save)
+    pspfiles.rename(p, f"{SAVEDATA}/{OLD}{save}", f"{SAVEDATA}/{NEW}{save}")
+    delete_ours(p, NEW + save)
+
+
 def in_xmb(p) -> None:
     pspfiles.need_support(p)
     if p.info().get("mode") != "xmb":
@@ -208,13 +218,13 @@ def repair(p, store: Path) -> int:
         if name.startswith(OLD) and pspfiles.safe_name(save):
             if pspfiles.find(names, save):
                 backup(p, store, save, "left by an interrupted restore", folder=name)   # normally has it
-                delete_ours(p, name)
+                drop_old(p, save)
                 print(f"{save}: an earlier restore was cut short after the save was in place; cleaned up")
             else:
                 pspfiles.rename(p, f"{SAVEDATA}/{name}", f"{SAVEDATA}/{save}")
                 print(f"{save}: an earlier restore was cut short; the save from before it is back")
             done += 1
-    for name in names:
+    for name in pspfiles.listing(p, SAVEDATA):
         if name.startswith(NEW):
             delete_ours(p, name)
             print(f"{name[len(NEW):]}: an unfinished restore removed")
@@ -272,7 +282,7 @@ def restore(p, store: Path, save: str, ref: str, ark: bool) -> None:
                     + (f" The save from before it is version {kept.stamp} on this PC" if kept else ""))
     if now:
         try:
-            delete_ours(p, OLD + save)
+            drop_old(p, save)
         except Exception:
             print("note: the previous save is left on the PSP under another name; `pspdb saves repair` removes it")
     print(f"{save}: version {v.stamp} is on the PSP, read back and compared")

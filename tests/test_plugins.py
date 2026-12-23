@@ -139,6 +139,21 @@ class PluginsTest(unittest.TestCase):
         self.assertEqual(c.get(pl.ARMED), listed.replace(b"clock2.prx, on", b"clock2.prx, off"))
         self.assertEqual([f.read_bytes() for f in (self.root / "h" / "files").iterdir()], [PRX])
 
+        # the way back by hand switches it off as well
+        self.plugins(FakePsp(c), "rollback")
+        self.assertEqual(c.get(pl.LIST), listed.replace(b"clock2.prx, on", b"clock2.prx, off"))
+
+    def test_install_does_not_take_busy_for_absent(self):
+        d = self.root / "tool"
+        d.mkdir()
+        (d / "tool.prx").write_bytes(PRX)
+        (d / "tool.ini").write_bytes(b"default")
+        c = card()
+        c.put(pl.FOLDER + "/tool/tool.ini", b"mine")
+        p = FakePsp(c)
+        p.busy = lambda cmd, path: cmd == pspdb.CMD_LIST and path.endswith("/tool/")
+        self.refused(p, "busy", "install", d, "vsh")
+
     def test_install_folder_keeps_settings(self):
         d = self.root / "tool"
         (d / "sub").mkdir(parents=True)
@@ -181,6 +196,10 @@ class PluginsTest(unittest.TestCase):
         self.refused(FakePsp(c), "still checking", "on", "cheat")
         self.plugins(FakePsp(c), "rollback")
         self.assertEqual(c.get(pl.LIST), TEXT)
+        c.delete(pl.LIST)                                       # gone altogether
+        c.put(pl.PREV, TEXT)
+        self.plugins(FakePsp(c), "rollback")
+        self.assertEqual((c.get(pl.LIST), c.get(pl.PREV)), (TEXT, TEXT))
         self.assertIsNone(c.get(pl.TRYING))
         self.assertIn("nothing to do", self.plugins(FakePsp(c), "rollback", "1"))
         c.put(pl.PREV, b"vsh, clock.prx, on\n")
@@ -200,6 +219,31 @@ class PluginsTest(unittest.TestCase):
         self.assertIsNone(c.get(pl.ARMED))
         self.assertIn("cannot stop", out)
         self.assertIn("NO automatic way back", self.plugins(FakePsp(c, old=True), "on", "clock"))
+
+        c = card()                                              # without COPY
+        self.plugins(FakePsp(c, old="very"), "off", "clock")
+        self.assertEqual(c.get(pl.LIST), TEXT.replace(b"prx, 1", b"prx, off"))
+
+    def test_old_plugin_cut_anywhere(self):
+        new = TEXT.replace(b"off", b"on")
+        p = FakePsp(card(), old=True)
+        self.plugins(p, "on", "cheat")
+        for n in range(p.count):
+            for how in (LOST, HALF, UNANSWERED):
+                for good in (True, False):
+                    c = card()
+                    q = FakePsp(c, old=True)
+                    q.cut = (n, how, good)
+                    with contextlib.suppress(pspdb.PspError):
+                        self.plugins(q, "on", "cheat")
+                    self.assertIn(c.get(pl.LIST), (TEXT, new))
+
+    def test_waits_for_the_check(self):
+        c = card()
+        c.put(pl.TRYING, TEXT)
+        with mock.patch("time.sleep", side_effect=lambda s: c.delete(pl.TRYING)):
+            self.plugins(FakePsp(c), "on", "cheat")
+        self.assertEqual(c.get(pl.LIST), TEXT.replace(b"off", b"on"))
 
     def test_cut_anywhere(self):
         """the list is the old or the new one, whole, and never the new one without the way back"""

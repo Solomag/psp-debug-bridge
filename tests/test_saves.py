@@ -129,6 +129,19 @@ class SavesTest(unittest.TestCase):
         (v2.folder / pspsaves.MANIFEST).unlink()
         self.assertEqual([v.stamp for v in self.versions()], [v1.stamp])
 
+    def test_versions_stay_in_order_when_the_clock_goes_back(self):
+        c = card()
+        for i, when in enumerate(("2026-10-25_025000", "2026-10-25_021000", "2026-10-25_021000", "2026-10-25_030000")):
+            c.put(f"{S}/{NAME}/DATA.BIN", bytes([i]))
+            with mock.patch("time.strftime", return_value=when):
+                self.saves(FakePsp(c), "backup", NAME)
+        self.assertEqual([v.read("DATA.BIN")[0] for v in self.versions()], [0, 1, 2, 3])
+        used = ["2026-10-25_025000"]
+        for _ in range(12):
+            with mock.patch("time.strftime", return_value=used[0]):
+                used.append(pspsaves.pspfiles.new_stamp(used))
+        self.assertEqual(used, sorted(set(used)))
+
     def test_restore(self):
         c = self.two_versions()
         c.put(f"{S}/{NAME}/DATA.BIN", b"played on")
@@ -180,6 +193,8 @@ class SavesTest(unittest.TestCase):
                         self.assertIn(end, (now, V1))
                         ends.add(end == V1)
                         self.assertEqual(sorted(c.names(S)), ["ARK_01234", NAME])
+                        for v in self.versions():           # never half a save as a version
+                            self.assertIn(self.content(v), (V1, V2, now))
                         if end == V1:
                             self.assertIn(now, [self.content(v) for v in self.versions()])
         self.assertEqual(ends, {True, False})

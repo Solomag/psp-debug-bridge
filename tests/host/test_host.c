@@ -88,11 +88,14 @@ int sceKernelCreateThread(const char *n, int (*f)(SceSize, void *), int p, int s
 int sceKernelStartThread(int t, int n, void *a) { (void)t; (void)n; (void)a; threads++; return 0; }
 int rcFps(int ms, int *v) { (void)ms; v[0] = 60; return 0; }
 void log_msg(const char *f, ...) { (void)f; }
-static int cold_reset(int x) { (void)x; resets++; longjmp(power, 2); }
+static int reset_due, held;
+static int cold_reset(int x) { (void)x; reset_due = 1; return 0; }     /* carried out later in the boot */
+static void *set_handler(void *h) { held = ((int (*)(const char *, int))h)("x", 1) < 0; return 0; }
 /* the pointer goes through 32 bits in guard.c: hand out a small number, turned back by the macro there */
-unsigned int sctrlHENFindFunction(const char *m, const char *l, unsigned int nid) { (void)m; (void)l; return nid == 0x0442D852; }
+unsigned int sctrlHENFindFunction(const char *m, const char *l, unsigned int nid) { (void)m; (void)l; return nid == 0x0442D852 ? 1 : nid == 0x77E68D5F ? 2 : 0; }
 
-#define sctrlHENFindFunction(m, l, n) (sctrlHENFindFunction(m, l, n) ? (uintptr_t)cold_reset : 0)
+#define sctrlHENFindFunction(m, l, n) \
+    ((uintptr_t[]){ 0, (uintptr_t)cold_reset, (uintptr_t)set_handler }[sctrlHENFindFunction(m, l, n)])
 #include "../../plugin/kernel/guard.c"
 
 /* filecmds.c needs a few things of cmds.c */
@@ -121,13 +124,14 @@ static int boot(void)
     memset(fd, 0, sizeof(fd));
     thread = 0;
     xmb_ok = 1;
+    reset_due = held = 0;
     switch (setjmp(power)) {
     case 0: break;
-    case 2: return -2;                          /* restarted */
     default: return -1;                         /* power lost, or stuck */
     }
     if (look(LIST) < 0) return 1;               /* no list: ARK starts no plugins, us neither */
     guard_boot();
+    if (reset_due && (!list_bad || held)) { resets++; return -2; }      /* restarted */
     if (list_bad) return 0;                     /* hangs after us: the guard thread never sees an XMB */
     if (thread) thread(0, 0);
     return 1;

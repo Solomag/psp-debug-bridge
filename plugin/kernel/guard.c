@@ -107,6 +107,13 @@ static int guard_thread(SceSize args, void *argp)
     return sceKernelExitDeleteThread(0);
 }
 
+/* ARK asks this before it starts each plugin after ours; below 0: do not start it */
+static int no_plugins(const char *path, int modid)
+{
+    (void)path; (void)modid;
+    return -1;
+}
+
 /* module_start, before anything else of ours */
 void guard_boot(void)
 {
@@ -125,12 +132,13 @@ void guard_boot(void)
         sceIoRemove(ARMED);
         if (sceIoRemove(TRYING) < 0) return;        /* no restart: it could go on forever */
         int (*cold)(int) = (void *)sctrlHENFindFunction("scePower_Service", "scePower", 0x0442D852);
-        log_msg("guard: restarting (%X)", (unsigned int)cold);
-        if (cold) {
-            cold(0);
-            sceKernelDelayThread(5 * 1000 * 1000);
-            log_msg("guard: still here, going on");
-        }
+        /* sctrlHENSetPluginHandler of ARK, not in the SDK. The reset is carried out only once more
+         * of the system has started, and the rest of the bad list must not hang the PSP before that.
+         * (sctrlKernelExitVSH here hangs a PSP-3000.) */
+        void *(*handler)(void *) = (void *)sctrlHENFindFunction("SystemControl", "SystemCtrlPrivate", 0x77E68D5F);
+        if (cold && handler) handler(no_plugins);
+        log_msg("guard: restarting (%X), other plugins held (%X)", (unsigned int)cold, (unsigned int)handler);
+        if (cold) cold(0);
         return;
     }
     if (!exists(ARMED)) return;

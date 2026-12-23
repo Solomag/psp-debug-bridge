@@ -163,6 +163,25 @@ class PluginsTest(unittest.TestCase):
         self.assertEqual(c.get(pl.ARMED), TEXT.replace(b"prx, 1", b"prx, off"))
         self.assertEqual(c.get(pl.LIST), TEXT.replace(b"prx, 1", b"prx, on"))
 
+        # the same with rollback in place of on
+        c = card()
+        self.plugins(FakePsp(c), "off", "clock")
+        self.plugins(FakePsp(c), "rollback")
+        self.assertEqual((c.get(pl.LIST), c.get(pl.ARMED)), (TEXT, TEXT.replace(b"prx, 1", b"prx, off")))
+
+    def test_install_folder_with_only_a_helper_changed(self):
+        d = self.root / "tool"
+        (d / "lib").mkdir(parents=True)
+        (d / "tool.prx").write_bytes(PRX)
+        (d / "lib" / "core.bin").write_bytes(b"1")
+        c = card()
+        self.plugins(FakePsp(c), "install", d, "vsh")
+        c.delete(pl.ARMED)                                      # that boot was good
+        c.delete(pl.FOLDER + "/tool/lib/core.bin")
+        self.plugins(FakePsp(c), "install", d, "vsh")
+        self.assertIn(b"tool.prx, on", c.get(pl.LIST))
+        self.assertIn(b"tool.prx, off", c.get(pl.ARMED))
+
     def test_install_elsewhere_than_the_list_says(self):
         old = self.root / "clock.prx"
         old.write_bytes(PRX)

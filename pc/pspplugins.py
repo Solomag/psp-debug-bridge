@@ -191,7 +191,7 @@ def apply(p, old: str, new: str, changed_file: str = "", upload: Callable[[], No
         # an unproven change already: the list to go back to is still the one from before it
         base = decode(p.get_file(ARMED)) if has(ARMED) else old
         unproven = [changed_file] if changed_file else []
-        if has(ARMED) and not back_again:
+        if has(ARMED):
             # off, a new build put there, on again: that list has it on, but knew the file from before
             was = order(old)
             unproven += [q for q in order(new) if q not in was and not q.endswith(OURS)]
@@ -341,7 +341,7 @@ def install_cmd(p, text: str, src: str, where: str) -> None:
             pspfiles.put_whole(p, data, f)
             print(f"{f} ({len(data)} bytes)")
 
-    guard = apply(p, text, new, target if target in send else "", upload)
+    guard = apply(p, text, new, target if send else "", upload)
     for _i, x in lines(new):
         if same_file(x.path, target):
             print(f"{x.where}, {x.path}, {x.state}")

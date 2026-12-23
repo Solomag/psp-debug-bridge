@@ -36,6 +36,7 @@ OUT = "pspdb-profile.speedscope.json"
 USAGE = ("usage: pspdb profile [SECONDS] [--elf app.elf] [--rate HZ] [--thread NAME] [--module NAME] "
          "[--out FILE.json] [--json]")
 INTERRUPT = "(interrupt)"
+JR_RA = 0x03E00008
 
 
 class ProfError(Exception):
@@ -125,8 +126,10 @@ class Names:
     def __init__(self, modules: list[dict], elf: pspsym.Elf | None = None, module: str = ""):
         self.modules, self.elf, self.base, self.mod = modules, elf, 0, None
         self.leaf: dict[int, bool] = {}
+        self.twins: set[str] = set()        # names that several functions have (static ones)
         if not elf:
             return
+        self.twins = {n for n, k in Counter(n for _v, n in {(v, n) for v, _s, n in elf.syms}).items() if k > 1}
         want = (module or elf.module).lower()
         self.mod = next((m for m in modules if m["name"].lower() == want), None)
         if not self.mod:
@@ -150,7 +153,8 @@ class Names:
             a -= 8 if call else 0
             hit = self.elf.function(a)
             if hit:
-                return (hit[0], m["name"], *(self.elf.line(a) or (None, None)))
+                fn = f"{hit[0]} @0x{a - hit[1]:X}" if hit[0] in self.twins else hit[0]
+                return (fn, m["name"], *(self.elf.line(a) or (None, None)))
         if not m:
             return f"? 0x{addr & ~(RANGE - 1):08X}", "?", None, None
         if m["kernel"]:
@@ -182,8 +186,10 @@ class Names:
             out = [self.frame(caller, True)]
             ins = self.elf.word(a - 8)
             if ins is not None and ins >> 26 == 3:          # jal to the import stub: its name is the call's
-                hit = self.elf.function((ins & 0x03FFFFFF) << 2 | (a & 0xF0000000))
-                if hit and not hit[1]:
+                stub = (ins & 0x03FFFFFF) << 2 | (a & 0xF0000000)
+                hit = self.elf.function(stub)
+                # else a function of the program that jumped to the stub
+                if hit and not hit[1] and self.elf.word(stub) == JR_RA:
                     out.append((hit[0] + "()", self.mod["name"], None, None))
             return out + [leaf]
         a, r = self.in_elf(pc), self.in_elf(ra)

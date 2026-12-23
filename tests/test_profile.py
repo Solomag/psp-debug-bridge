@@ -112,6 +112,19 @@ class Profile(unittest.TestCase):
         self.assertEqual((r["system_calls"][0]["call"], r["system_calls"][0]["caller"]),
                          ("sceKernelDelayThread()", "module_start"))
 
+    def test_wrapper_is_not_a_system_call(self):
+        # 0x20: after the jal to leaf_crash, a function of the program
+        r = measure(FakePsp([(KERNEL, 0, MAIN, B + 0x20)]))
+        self.assertEqual((r["system_calls"][0]["call"], r["system_calls"][0]["caller"]), (None, "middle"))
+
+    def test_functions_of_the_same_name_stay_apart(self):
+        elf = pspprof.load_elf(str(ELF))
+        elf.syms = [(v, s, "update" if n in ("middle", "outer") else n) for v, s, n in elf.syms]
+        run = pspprof.collect(FakePsp([user(0x18)] * 2 + [user(0x40)]), 1, 1000, sleep=lambda s: None)
+        r = pspprof.analyze(run, pspprof.Names(run["modules"], elf))
+        self.assertEqual([(f["function"], f["samples"]) for f in r["functions"]],
+                         [("update @0x10", 2), ("update @0x3C", 1)])
+
     def test_idle_interrupts_and_unknown_threads(self):
         psp = FakePsp([(KERNEL, 0, IDLE, 0)] * 6 + [user(4)] * 2 + [(KERNEL, 0, 0, 0)] + [user(4, thread=0x88309990)])
         r = measure(psp)

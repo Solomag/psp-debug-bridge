@@ -1958,6 +1958,7 @@ int module_start(SceSize args, void *argp)
         }
     }
     log_msg("=== %s %s ===", RC_PRODUCT, RC_VERSION);
+    guard_boot();
 
     install_ctrl_hooks();
     log_msg("ctrl hooks %d, hijacked %d (hijack %X)", g_hooks, g_hijacked, (u32)s_hijack);

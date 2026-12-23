@@ -39,6 +39,12 @@ Usage (python -X utf8 pspdb.py ...):
   pspdb reboot [xmb|cold|off]   back to the XMB (default) / full reboot / power off
   pspdb run PSP_PATH            start an EBOOT.PBP (homebrew) or .ISO/.CSO; answers again after the reboot
   pspdb plugins [on|off NAME]   list ARK plugins, or switch the lines whose path contains NAME
+  pspdb plugins install FILE.prx|FOLDER WHERE   copy a plugin to the PSP and switch it on (WHERE: vsh,game...);
+                                also: remove NAME [files], history, rollback [VERSION], confirm. If the XMB
+                                does not come up after a change, the next boot puts the old list back
+  pspdb saves                   the saves on the PSP; saves backup [NAME ...]: copy the changed ones to the PC,
+                                every version kept; also: history [NAME], diff NAME [A [B]],
+                                restore NAME VERSION, repair
   pspdb settings [on|off NAME]  the same for ARK settings (ARK_01234/SETTINGS.TXT)
   pspdb ls PSP_DIR              list a folder (D/F, size, name)
   pspdb rm PSP_PATH [...]       delete files or empty folders; a name may end in * (e.g. ms0:/*.H2W)
@@ -166,7 +172,6 @@ LOAD_ERRORS = {
 }
 REBOOT_MODES = {"xmb": 0, "cold": 1, "off": 2}
 RUN_EBOOT, RUN_ISO = 0, 1
-PLUGINS_TXT = "ms0:/SEPLUGINS/PLUGINS.TXT"
 SETTINGS_TXT = "ms0:/PSP/SAVEDATA/ARK_01234/SETTINGS.TXT"  # ARK keeps it in its savedata
 PLUGIN_LOG = "ms0:/SEPLUGINS/pspdb/pspdb.log"
 BATTERY_CSV = "ms0:/SEPLUGINS/pspdb/battery.csv"
@@ -1743,6 +1748,15 @@ def sibling(name: str):
     return __import__(name)
 
 
+def files_cmd(p: "Psp", module: str, args: list[str]) -> None:
+    """saves (pspsaves.py), plugins (pspplugins.py)"""
+    mod = sibling(module)
+    try:
+        mod.run(p, args)
+    except (mod.Error, OSError) as e:
+        raise PspError(str(e))
+
+
 SCAN_FILE = "pspdb-scan.bin"
 
 
@@ -2151,7 +2165,9 @@ def command(p: "Psp", cmd: str, args: list[str], ms: int) -> int:
         p.run(args[0])
         print("ok, starting")
     elif cmd == "plugins":
-        ark_cmd(p, PLUGINS_TXT, args)
+        files_cmd(p, "pspplugins", args)
+    elif cmd == "saves":
+        files_cmd(p, "pspsaves", args)
     elif cmd == "settings":
         ark_cmd(p, SETTINGS_TXT, args)
     elif cmd == "log":

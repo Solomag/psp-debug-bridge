@@ -57,6 +57,9 @@ enum {
                           * LIST: status = count, then count rc_freeze */
     RC_CMD_MACRO  = 27,  /* a = RC_MACRO_*, b = its argument; see below */
     RC_CMD_PROF    = 40, /* a = RC_PROF_*; see below */
+    RC_CMD_RENAME  = 45, /* a, b = old and new path length, both follow; c = 1: replace; a = b = 0: -2 */
+    RC_CMD_HASH    = 46, /* a = path length, path follows; status = file size, then its SHA-1 (20 bytes) */
+    RC_CMD_SWAP    = 47, /* a = length of "NEW\nNAME\nOLD": NAME becomes OLD and NEW becomes NAME */
 };
 
 enum { RC_FREEZE_ADD = 0, RC_FREEZE_REMOVE = 1, RC_FREEZE_CLEAR = 2, RC_FREEZE_LIST = 3 };

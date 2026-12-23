@@ -27,6 +27,9 @@ int ctrl_sample(struct SceCtrlData *pad);   /* the buttons as a game would read 
 /* meminfo.c */
 void trace_boot(int kb);              /* module_start with trace=1: hooks and buffer before the game loads */
 
+/* guard.c */
+void guard_boot(void);              /* module_start: PLUGINS.TXT on trial, or taken back */
+
 /* usb_link.c */
 int usb_link_register(void);       /* module_start: register the driver */
 void usb_link_start(void);          /* start the USB thread */

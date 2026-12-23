@@ -8,13 +8,16 @@ the way you say. The state is kept in a file between the commands.
 from __future__ import annotations
 
 import json
+import re
+import struct
 import sys
 from array import array
 from pathlib import Path
 from typing import Callable
 
 RAM_BASE = 0x08800000          # CWCheat offsets count from here
-FORMATS = {1: "B", 2: "H", 4: "I"}
+WIDTHS = {"8": 1, "16": 2, "32": 4, "float": 4}
+FORMATS = {"8": "B", "16": "H", "32": "I", "float": "f"}
 CHUNK = 1024 * 1024            # one peek request while reading a large range
 PAGE = 4096
 Read = Callable[[int, int], bytes]
@@ -42,10 +45,32 @@ def number(text: str, width: int) -> int:
     return v & ((1 << bits) - 1)
 
 
-def width_of(text: str) -> int:
-    if text not in ("8", "16", "32"):
-        raise ScanError(f"width is 8, 16 or 32, not {text!r}")
-    return int(text) // 8
+def type_of(text: str) -> str:
+    if text not in WIDTHS:
+        raise ScanError(f"type is 8, 16, 32 or float, not {text!r}")
+    return text
+
+
+def text_value(text: str, kind: str) -> tuple[float, float]:
+    """VALUE as (number, tolerance): integers are exact; a float matches to half of
+    the last digit typed (100 means 99.5..100.5, 3.5 means 3.45..3.55)"""
+    if kind != "float":
+        return number(text, WIDTHS[kind]), 0
+    m = re.fullmatch(r"[-+]?\d+(?:\.(\d*))?", text)
+    if not m:
+        raise ScanError(f"not a number: {text!r}")
+    return float(text), 0.5 * 10 ** -len(m.group(1) or "")
+
+
+def bits(text: str, kind: str) -> int:
+    """VALUE as the number that goes into memory"""
+    if kind != "float":
+        return number(text, WIDTHS[kind])
+    v = text_value(text, kind)[0]
+    try:
+        return struct.unpack("<I", struct.pack("<f", v))[0]
+    except OverflowError:
+        raise ScanError(f"{text} does not fit in a float")
 
 
 def address(text: str, width: int) -> int:
@@ -69,6 +94,26 @@ def cheat_lines(addr: int, value: int, width: int, name: str) -> list[str]:
     return [f"_C0 {name}", f"_L 0x{kind:X}{off:07X} 0x{value:08X}"]
 
 
+def db_id(game: str) -> str:
+    """a CWCheat database's spelling of a game ID: ULES-01431"""
+    return f"{game[:4]}-{game[-5:]}"
+
+
+def db_add(old: bytes, game: str, lines: list[str]) -> bytes:
+    """the database with the code added at the end of the game's section (made if missing);
+    the other bytes stay as they are"""
+    nl = b"\r\n" if b"\r\n" in old or not old else b"\n"
+    code = nl.join(x.encode("utf-8") for x in lines) + nl
+    head = re.search(rb"^(?:\xef\xbb\xbf)?_S[ \t]+" + db_id(game).encode() + rb"[ \t]*\r?$", old, re.M)
+    if old and not old.endswith(b"\n"):
+        old += nl
+    if not head:
+        return old + b"_S " + db_id(game).encode() + nl + b"_G " + db_id(game).encode() + nl + code
+    following = re.compile(rb"^_S[ \t]", re.M).search(old, head.end())
+    at = following.start() if following else len(old)
+    return old[:at] + code + old[at:]
+
+
 def read_all(read: Read, start: int, length: int, progress: bool = True) -> bytearray:
     out = bytearray()
     while len(out) < length:
@@ -82,28 +127,43 @@ def read_all(read: Read, start: int, length: int, progress: bool = True) -> byte
 
 
 class Scan:
-    def __init__(self, start: int, width: int, memory: bytearray, found: array | None):
+    def __init__(self, start: int, kind: str, memory: bytearray, found: array | None, game: str = ""):
         self.start = start
-        self.width = width
+        self.kind = kind           # 8, 16, 32, float
+        self.width = WIDTHS[kind]
         self.memory = memory       # as last read (only the found addresses are sure to be fresh)
         self.found = found         # element numbers; None = every one
+        self.game = game           # what ran when the scan started
+
+    @property
+    def label(self) -> str:
+        return "float" if self.kind == "float" else f"{self.kind}-bit"
+
+    def show(self, value: float) -> str:
+        return f"{value:g}" if self.kind == "float" else f"{value}  0x{value:0{self.width * 2}X}"
 
     @property
     def count(self) -> int:
         return len(self.memory) // self.width if self.found is None else len(self.found)
 
     def values(self, memory: bytearray | None = None) -> memoryview:
-        return memoryview(self.memory if memory is None else memory).cast(FORMATS[self.width])
+        return memoryview(self.memory if memory is None else memory).cast(FORMATS[self.kind])
 
     @classmethod
-    def new(cls, read: Read, start: int, length: int, width: int, value: int | None = None,
+    def new(cls, read: Read, start: int, length: int, kind: str, value: tuple | None = None,
             progress: bool = True) -> "Scan":
+        width = WIDTHS[kind]
         length -= length % width
         if start % width or length <= 0:
             raise ScanError(f"bad range {start:08X}+{length:X}")
-        s = cls(start, width, read_all(read, start, length, progress), None)
+        s = cls(start, kind, read_all(read, start, length, progress), None)
         if value is not None:
-            s.found = array("I", (i for i, v in enumerate(s.values()) if v == value))
+            want, tol = value
+            v = s.values()
+            if tol:
+                s.found = array("I", (i for i, x in enumerate(v) if -tol <= x - want <= tol))
+            else:
+                s.found = array("I", (i for i, x in enumerate(v) if x == want))
         return s
 
     def _pages(self) -> list[tuple[int, int]] | None:
@@ -122,7 +182,12 @@ class Scan:
             return None
         return [(a, min(b, len(self.memory)) - a) for a, b in ranges]
 
-    def refine(self, read: Read, op: str, value: int | None = None, progress: bool = True) -> None:
+    def peek_first(self, read: Read, n: int) -> list[tuple[int, int]]:
+        """first(n) with the values as they are now (the scan itself is left as it was)"""
+        fmt = "<" + FORMATS[self.kind]
+        return [(a, struct.unpack(fmt, read(a, self.width))[0]) for a, _ in self.first(n)]
+
+    def refine(self, read: Read, op: str, value: tuple | None = None, progress: bool = True) -> None:
         if op not in OPS:
             raise ScanError(f"unknown scan step {op!r}: {', '.join(OPS)}")
         if OPS[op][0] and value is None:
@@ -138,24 +203,26 @@ class Scan:
                 memory[off:off + n] = read_all(read, self.start + off, n, False)
         old, new = self.values(), self.values(memory)
         index = range(len(new)) if self.found is None else self.found
+        want, tol = value if value is not None else (None, 0)
         if op == "eq":
-            keep = (i for i in index if new[i] == value)
+            keep = (i for i in index if -tol <= new[i] - want <= tol)
         elif op == "ne":
-            keep = (i for i in index if new[i] != value)
+            keep = (i for i in index if not -tol <= new[i] - want <= tol)
         elif op == "gt":
-            keep = (i for i in index if new[i] > value)
+            keep = (i for i in index if new[i] > want)
         elif op == "lt":
-            keep = (i for i in index if new[i] < value)
-        elif op == "changed":
-            keep = (i for i in index if new[i] != old[i])
-        elif op == "same":
-            keep = (i for i in index if new[i] == old[i])
+            keep = (i for i in index if new[i] < want)
+        elif op in ("changed", "same"):
+            # the bytes, not the numbers: a NaN is not equal to itself
+            a, b = (memoryview(m).cast("B").cast({1: "B", 2: "H", 4: "I"}[self.width]) for m in (self.memory, memory))
+            keep = ((i for i in index if a[i] != b[i]) if op == "changed"
+                    else (i for i in index if a[i] == b[i]))
         elif op == "up":
             keep = ((i for i in index if new[i] > old[i]) if value is None
-                    else (i for i in index if new[i] > old[i] and new[i] - old[i] == value))
+                    else (i for i in index if new[i] > old[i] and -tol <= new[i] - old[i] - want <= tol))
         else:
             keep = ((i for i in index if new[i] < old[i]) if value is None
-                    else (i for i in index if new[i] < old[i] and old[i] - new[i] == value))
+                    else (i for i in index if new[i] < old[i] and -tol <= old[i] - new[i] - want <= tol))
         # a generator: there can be tens of millions, too many for a list
         self.memory, self.found = memory, array("I", keep)
 
@@ -166,7 +233,7 @@ class Scan:
         return [(self.start + i * self.width, v[i]) for i in index]
 
     def save(self, path: Path) -> None:
-        head = {"pspdb_scan": 1, "start": self.start, "width": self.width, "length": len(self.memory),
+        head = {"pspdb_scan": 2, "start": self.start, "type": self.kind, "game": self.game, "length": len(self.memory),
                 "found": None if self.found is None else len(self.found)}
         with open(path, "wb") as f:
             f.write(json.dumps(head).encode() + b"\n")
@@ -182,16 +249,16 @@ class Scan:
         try:
             end = data.index(b"\n")
             head = json.loads(data[:end])
-            if head["pspdb_scan"] != 1:
+            if head["pspdb_scan"] != 2:
                 raise ValueError
-            start, width, length, n = head["start"], head["width"], head["length"], head["found"]
+            start, kind, length, n = head["start"], head["type"], head["length"], head["found"]
             memory = bytearray(data[end + 1:end + 1 + length])
             found = None
             if n is not None:
                 found = array("I")
                 found.frombytes(data[end + 1 + length:])
-            if len(memory) != length or width not in FORMATS or (found is not None and len(found) != n):
+            if len(memory) != length or kind not in WIDTHS or (found is not None and len(found) != n):
                 raise ValueError
         except (ValueError, KeyError, TypeError):
             raise ScanError(f"{path} is not a scan file, or is cut short: start with `pspdb scan new`")
-        return cls(start, width, memory, found)
+        return cls(start, kind, memory, found, head.get("game", ""))

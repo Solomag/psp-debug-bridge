@@ -28,4 +28,4 @@ tools/installer/*.SFO
 tools/installer/EBOOT.PBP
 tools/installer/payload.c
 test-out/
-pspdb-scan.bin
+pspdb-scan.bin*

@@ -134,31 +134,121 @@ int rcPeek(unsigned int addr, void *dst, int n)
     return ret;
 }
 
-/* Write 1, 2 or 4 bytes of user memory (where a game keeps its values and code) */
-int rcPoke(unsigned int addr, unsigned int value, int width)
+/* 0 = width bytes at addr are user memory (partition 2) and aligned; -2 = not, -3 = width */
+static int writable(u32 addr, int width)
 {
-    int k1 = pspSdkSetK1(0);
-    int ret = 0;
     u32 seg = addr & 0xE0000000, p = addr & 0x1FFFFFFF;
     PspSysmemPartitionInfo pi;
     memset(&pi, 0, sizeof(pi));
     pi.size = sizeof(pi);
     if (width != 1 && width != 2 && width != 4)
-        ret = -3;
-    else if (sceKernelQueryMemoryPartitionInfo(2, &pi) < 0
-             || (seg != 0 && seg != 0x40000000) || (addr & (width - 1))
-             || p < (pi.startaddr & 0x1FFFFFFF) || p + width > (pi.startaddr & 0x1FFFFFFF) + pi.memsize)
-        ret = -2;
-    else {
-        /* through the cache even for an uncached address: writing back a dirty
-         * line afterwards would otherwise undo the write */
-        if (width == 1)      *(volatile u8 *)p = value;
-        else if (width == 2) *(volatile u16 *)p = value;
-        else                 *(volatile u32 *)p = value;
-        /* the game may read it uncached, or run it (a patched instruction) */
-        sceKernelDcacheWritebackInvalidateRange((void *)(p & ~63u), 64);
-        sceKernelIcacheInvalidateRange((void *)(p & ~63u), 64);
+        return -3;
+    if (sceKernelQueryMemoryPartitionInfo(2, &pi) < 0
+        || (seg != 0 && seg != 0x40000000) || (addr & (width - 1))
+        || p < (pi.startaddr & 0x1FFFFFFF) || p + width > (pi.startaddr & 0x1FFFFFFF) + pi.memsize)
+        return -2;
+    return 0;
+}
+
+static void write_value(u32 addr, u32 value, int width)
+{
+    u32 p = addr & 0x1FFFFFFF;
+    /* through the cache even for an uncached address: writing back a dirty
+     * line afterwards would otherwise undo the write */
+    if (width == 1)      *(volatile u8 *)p = value;
+    else if (width == 2) *(volatile u16 *)p = value;
+    else                 *(volatile u32 *)p = value;
+    /* the game may read it uncached, or run it (a patched instruction) */
+    sceKernelDcacheWritebackInvalidateRange((void *)(p & ~63u), 64);
+    sceKernelIcacheInvalidateRange((void *)(p & ~63u), 64);
+}
+
+/* Write 1, 2 or 4 bytes of user memory (where a game keeps its values and code) */
+int rcPoke(unsigned int addr, unsigned int value, int width)
+{
+    int k1 = pspSdkSetK1(0);
+    int ret = writable(addr, width);
+    if (ret == 0)
+        write_value(addr, value, width);
+    pspSdkSetK1(k1);
+    return ret;
+}
+
+/* Frozen values: written again every frame by our own thread, so they hold while
+ * the PC is busy or gone. Gone with the program (the plugin reloads).
+ * width 0 = a free slot; it is set last and cleared first. */
+static struct { u32 addr, value; volatile int width; } s_frozen[RC_FREEZE_MAX];
+static SceUID s_freeze_thread = -1;
+
+static int freeze_thread(SceSize args, void *argp)
+{
+    (void)args; (void)argp;
+    for (;;) {
+        int i;
+        for (i = 0; i < RC_FREEZE_MAX; i++) {
+            int w = s_frozen[i].width;
+            if (w)
+                write_value(s_frozen[i].addr, s_frozen[i].value, w);
+        }
+        sceKernelDelayThread(16000);
     }
+    return 0;
+}
+
+/* op: RC_FREEZE_*. LIST copies rc_freeze entries to dst and returns their number;
+ * the others return 0 or < 0 (-2 not there, -3 width, -4 table full) */
+int rcFreeze(int op, unsigned int addr, unsigned int value, int width, void *dst, int max)
+{
+    int k1 = pspSdkSetK1(0);
+    int ret = 0, i, slot = -1;
+    if (op == RC_FREEZE_LIST) {
+        rc_freeze *out = dst;
+        if (max < (int)(RC_FREEZE_MAX * sizeof(*out)) || !caller_buf_ok(k1, dst, max))
+            ret = -1;
+        else
+            for (i = 0; i < RC_FREEZE_MAX; i++)
+                if (s_frozen[i].width) {
+                    out[ret].addr = s_frozen[i].addr;
+                    out[ret].value = s_frozen[i].value;
+                    out[ret].width = s_frozen[i].width;
+                    ret++;
+                }
+    } else if (op == RC_FREEZE_CLEAR) {
+        for (i = 0; i < RC_FREEZE_MAX; i++)
+            s_frozen[i].width = 0;
+    } else if (op == RC_FREEZE_REMOVE) {
+        ret = -2;
+        for (i = 0; i < RC_FREEZE_MAX; i++)
+            if (s_frozen[i].width && s_frozen[i].addr == addr) {
+                s_frozen[i].width = 0;
+                ret = 0;
+            }
+    } else if (op == RC_FREEZE_ADD && (ret = writable(addr, width)) == 0) {
+        for (i = RC_FREEZE_MAX - 1; i >= 0; i--)
+            if (!s_frozen[i].width)
+                slot = i;
+        for (i = 0; i < RC_FREEZE_MAX; i++)
+            if (s_frozen[i].width && s_frozen[i].addr == addr)
+                slot = i;
+        if (slot < 0)
+            ret = -4;
+        else {
+            if (s_freeze_thread < 0) {
+                s_freeze_thread = sceKernelCreateThread("pspdb_freeze", freeze_thread, 0x20, 0x800, 0, NULL);
+                if (s_freeze_thread >= 0)
+                    sceKernelStartThread(s_freeze_thread, 0, NULL);
+            }
+            if (s_freeze_thread < 0)
+                ret = s_freeze_thread;
+            else {
+                s_frozen[slot].width = 0;
+                s_frozen[slot].addr = addr;
+                s_frozen[slot].value = value;
+                s_frozen[slot].width = width;
+            }
+        }
+    } else if (op != RC_FREEZE_ADD)
+        ret = -1;
     pspSdkSetK1(k1);
     return ret;
 }

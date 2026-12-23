@@ -53,7 +53,13 @@ enum {
     RC_CMD_PEEK    = 23, /* a = address, b = length; status = length, then the bytes chunked */
     RC_CMD_TRACE   = 24, /* a = RC_TRACE_*; see below */
     RC_CMD_POKE    = 25, /* a = address, b = value, c = width 1|2|4: write user memory; status = result */
+    RC_CMD_FREEZE  = 26, /* a = address, b = value, c = RC_FREEZE_* << 8 | width.
+                          * LIST: status = count, then count rc_freeze */
 };
+
+enum { RC_FREEZE_ADD = 0, RC_FREEZE_REMOVE = 1, RC_FREEZE_CLEAR = 2, RC_FREEZE_LIST = 3 };
+#define RC_FREEZE_MAX   16
+typedef struct { unsigned int addr, value, width; } rc_freeze;
 
 /*
  * MEM lines (fields separated by '|', numbers hex):

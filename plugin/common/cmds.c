@@ -372,6 +372,17 @@ static int cmd_peek(const rc_req *q)
     return ok ? 0 : -1;
 }
 
+static int cmd_freeze(const rc_req *q)
+{
+    rc_freeze list[RC_FREEZE_MAX];
+    int op = q->c >> 8;
+    int n = rcFreeze(op, q->a, q->b, q->c & 0xFF, list, sizeof(list));
+    if (op != RC_FREEZE_LIST || n < 0)
+        return send_resp(n, 0);
+    int r = send_resp(n, n * sizeof(list[0]));
+    return r == 0 && n ? tx_send(list, n * sizeof(list[0])) : r;
+}
+
 /* TRACE: a = RC_TRACE_*, b = its argument */
 static int cmd_trace(const rc_req *q)
 {
@@ -519,6 +530,7 @@ static int cmd_dispatch(const rc_req *q)
     case RC_CMD_PEEK:    r = cmd_peek(q); break;
     case RC_CMD_POKE:    r = send_resp(rcPoke(q->a, q->b, (int)q->c), 0); break;
     case RC_CMD_TRACE:   r = cmd_trace(q); break;
+    case RC_CMD_FREEZE:  r = cmd_freeze(q); break;
     default:             r = send_resp(-1, 0); break;
     }
     if (locked) rcLock(0);

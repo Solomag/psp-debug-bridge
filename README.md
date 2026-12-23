@@ -284,19 +284,24 @@ The trace's hooks are tried at start and logged in `pspdb.log` (`trace: N functi
 
 ## Memory scanner
 
-Find where a game keeps a value (health, money, ammo), change it, or turn it into a CWCheat code. The search runs on the PC; the PSP only sends its memory, so nothing is taken from the game.
+Find where a game keeps a value (health, money, ammo), change it, hold it, or turn it into a CWCheat code. The search runs on the PC; the PSP only sends its memory, so nothing is taken from the game.
 
 ```
-pspdb scan new 32 100         # every address holding 100 now (8, 16 or 32 bits)
+pspdb scan new 32 100         # every address holding 100 now (8, 16, 32 bits or float)
 pspdb scan down 7             # play a bit: keep those that went down by 7
 pspdb scan eq 93              # ... or are 93 now
-pspdb scan list               # what is left, with the values
+pspdb scan undo               # that was the wrong step
+pspdb scan list               # what is left, with the values as they are now
 pspdb poke 09A1B2C4 999       # write it
-pspdb freeze 09A1B2C4 999     # keep writing it, until Ctrl+C
+pspdb freeze 09A1B2C4 999     # the PSP writes it every frame from now on
+pspdb freeze                  # what is frozen; `freeze off` or `freeze off ADDR` stops
 pspdb cheat 09A1B2C4 999 32 health   # the same as a CWCheat code (no PSP needed)
+pspdb cheat 09A1B2C4 999 32 health --db ms0:/SEPLUGINS/TempAR/CHEAT.DB   # add it to a cheat database
 ```
 
-If the number is not shown on screen, start with `pspdb scan new 16` and narrow with `changed`, `same`, `up`, `down`. Values are whole and unsigned (`-1` is taken as two's complement); floating point is not searched. The state is kept in `pspdb-scan.bin` in the current folder. The first step reads the whole user memory (24 MB, or more with high memory): a few seconds over USB, but minutes over Wi-Fi (about 0.3 MB/s: 40 MB took 2 min 20 s on a PSP-3000, 5 s over USB); once few addresses are left only their pages are read. The game keeps running while it is read. `freeze` holds the link, so other `pspdb` commands wait or fail until Ctrl+C.
+If the number is not shown on screen, start with `pspdb scan new 16` and narrow with `changed`, `same`, `up`, `down`. Integers are unsigned (`-1` is taken as two's complement). If a number is not found as an integer, try `float`: there `100` matches 99.5 to 100.5 and `3.5` matches 3.45 to 3.55. The state is kept in `pspdb-scan.bin` in the current folder. The first step reads the whole user memory (24 MB, or more with high memory): a few seconds over USB, but minutes over Wi-Fi (about 0.3 MB/s: 40 MB took 2 min 20 s on a PSP-3000, 5 s over USB); once few addresses are left only their pages are read. The game keeps running while it is read.
+
+Frozen values (16 at most) are held by the plugin itself, so the PC can do other things or be unplugged; they are gone when the game ends. `cheat --db` needs the game running (the code goes under its ID) and keeps the database as it was in `NAME.bak` next to it, the first time.
 
 ## Similar projects
 

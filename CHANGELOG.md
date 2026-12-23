@@ -2,6 +2,9 @@
 
 Full release notes are on the [Releases](../../releases) page. Updating: copy `SEPLUGINS/pspdb/` over the old one and reboot the PSP; take `pc/` from the same release.
 
+## Not released yet
+- Memory scanner: `freeze` is now held by the plugin (every frame, 16 addresses, the PC stays free; `freeze off`), `float` values, `scan undo`, `scan list` shows current values, `cheat --db` adds the code to a CWCheat database. Tried in Patapon 2 on a PSP-3000; a scan file made by 2.9.0 has to be started again. Update both the plugin and `pc/`.
+
 ## 2.9.0
 - `pspdb scan`: find a value in the game's memory by narrowing down (equal, changed, up, down...), with `poke`, `freeze` and `cheat` (CWCheat code). New file `pc/pspscan.py`; the plugin has a new command that writes user memory, so update both.
 

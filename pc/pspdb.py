@@ -49,15 +49,22 @@ Usage (python -X utf8 pspdb.py ...):
                                 all: every partition), free gaps between blocks
   pspdb mem save FILE.json      the partitions, blocks, threads (with stacks) and modules as JSON
   pspdb peek ADDR LEN [FILE]    read memory (hex dump, or saved to FILE)
-  pspdb scan new [8|16|32] [VALUE]  start looking for a value in user memory (all, or holding VALUE)
-  pspdb scan eq|ne|gt|lt VALUE  keep the addresses whose value is now =, !=, >, < VALUE (unsigned)
+  pspdb scan new [8|16|32|float] [VALUE]  start looking for a value in user memory (all, or VALUE)
+  pspdb scan eq|ne|gt|lt VALUE  keep the addresses whose value is now =, !=, >, < VALUE
+                                (integers are unsigned; float: 100 means 99.5..100.5)
   pspdb scan changed|same       ... changed / did not change since the step before
-  pspdb scan up|down [BY]       ... went up / down (by exactly BY)
+  pspdb scan up|down [BY]       ... went up / down (by BY)
+  pspdb scan undo               take back the last step (once)
   pspdb scan list [N]           the addresses left, with their values (default 20)
-  pspdb poke ADDR VALUE [8|16|32]    write a value into user memory
-  pspdb freeze ADDR VALUE [8|16|32]  keep writing it until Ctrl+C (holds the link: other
-                                commands wait or fail meanwhile)
-  pspdb cheat ADDR VALUE [8|16|32] [NAME]  the same as a CWCheat code (needs no PSP)
+  pspdb poke ADDR VALUE [8|16|32|float]    write a value into user memory
+  pspdb freeze ADDR VALUE [TYPE]  the PSP keeps writing it every frame (16 addresses at most),
+                                until freeze off or the program ends; the PC is free meanwhile
+  pspdb freeze off [ADDR]       stop (all of them, or one)
+  pspdb freeze                  what is frozen
+  pspdb cheat ADDR VALUE [TYPE] [NAME]  the same as a CWCheat code (needs no PSP)
+  pspdb cheat ADDR VALUE TYPE NAME --db PATH  add it to a CWCheat database under the running
+                                game's ID: PATH on the PSP (ms0:/...; PATH.bak keeps the original,
+                                e.g. ms0:/SEPLUGINS/TempAR/CHEAT.DB) or a file on the PC
                                 (scan keeps its state in pspdb-scan.bin in the current folder)
   pspdb trace start [KB]        record allocations from now on (KB: buffer size in kernel memory)
   pspdb trace stop|status       stop recording / how many records, dropped, hooks
@@ -107,7 +114,8 @@ CHUNKED = 0xFFFFFFFF
 CMD_PING, CMD_SHOT, CMD_INPUT, CMD_HOME, CMD_EXIT, CMD_GETFILE, CMD_PUTFILE = 1, 2, 3, 4, 5, 6, 7
 CMD_DELETE, CMD_LIST, CMD_MKDIR, CMD_INFO, CMD_REBOOT, CMD_RUN, CMD_SCREEN = 8, 9, 10, 11, 12, 13, 14
 CMD_PS, CMD_LOAD, CMD_PAD, CMD_FPS, CMD_USB, CMD_COPY, CMD_SYNC = 15, 16, 17, 18, 19, 20, 21
-CMD_MEM, CMD_PEEK, CMD_TRACE, CMD_POKE = 22, 23, 24, 25
+CMD_MEM, CMD_PEEK, CMD_TRACE, CMD_POKE, CMD_FREEZE = 22, 23, 24, 25, 26
+FREEZE_ADD, FREEZE_REMOVE, FREEZE_CLEAR, FREEZE_LIST = 0, 1, 2, 3
 TRACE_STATUS, TRACE_START, TRACE_STOP, TRACE_READ = 0, 1, 2, 3
 TRACE_REC = struct.Struct("<IIHBBiI4IiII32s")   # rc_trace_rec
 TRACE_EVENTS = [None, "alloc_k", "free_k", "alloc_u", "free_u", "alloc_block", "free_block",
@@ -679,6 +687,7 @@ class UsbLink:
 # ---------------------------------------------------------------- connection
 
 class Psp:
+    db: str | None = None          # cheat --db
     def __init__(self, ip: str | None, link: str = "auto"):
         self.explicit = ip or os.environ.get("PSP_IP")
         self.ip = self.explicit or load_state().get("ip")
@@ -904,6 +913,14 @@ class Psp:
         if st < 0:
             why = {-1: "plugin older than 2.9?", -2: "not the PSP's user memory, or not aligned"}.get(st, "")
             raise PspError(f"poke {addr:08X}: {st}" + (f" ({why})" if why else ""))
+
+    def freeze(self, op: int, addr: int = 0, value: int = 0, width: int = 0) -> list[tuple[int, int, int]]:
+        st, data = self.request(CMD_FREEZE, addr, value, op << 8 | width)
+        if st < 0:
+            why = {-1: "plugin older than 2.10?", -2: "not frozen" if op == FREEZE_REMOVE
+                   else "not the PSP's user memory, or not aligned", -4: "16 addresses are frozen already"}.get(st, "")
+            raise PspError(f"freeze: {st}" + (f" ({why})" if why else ""))
+        return [struct.unpack_from("<3I", data, i * 12) for i in range(len(data) // 12)]
 
     def trace_cmd(self, op: int, arg: int = 0) -> int:
         st, _ = self.request(CMD_TRACE, op, arg)
@@ -1653,6 +1670,7 @@ def make_parser() -> argparse.ArgumentParser:
     ap.add_argument("--json", action="store_true", help="symbolize: machine-readable output")
     ap.add_argument("--all", action="store_true", help="symbolize: every crash in the log")
     ap.add_argument("--module", default="", help="symbolize: the module your ELF is")
+    ap.add_argument("--db", help="cheat: the CWCheat database to add the code to")
     ap.add_argument("--elf", help="test: your unstripped ELF, for the call stack of a crash")
     ap.add_argument("--out", help="test: folder for result.json and pictures (default test-out/NAME)")
     ap.add_argument("--timeout", type=float, help="test: seconds for the whole test")
@@ -1708,67 +1726,155 @@ SCAN_FILE = "pspdb-scan.bin"
 
 def scan_cmd(p: "Psp", args: list[str]) -> None:
     pspscan = sibling("pspscan")
-    usage = ("usage: pspdb scan new [8|16|32] [VALUE] | eq|ne|gt|lt VALUE | changed | same | "
-             "up [BY] | down [BY] | list [N]")
+    usage = ("usage: pspdb scan new [8|16|32|float] [VALUE] | eq|ne|gt|lt VALUE | changed | same | "
+             "up [BY] | down [BY] | undo | list [N]")
     if not args:
         raise PspError(usage)
     op, rest = args[0], args[1:]
     path = Path(SCAN_FILE)
+    undo = Path(SCAN_FILE + ".undo")
     try:
-        if op == "new":
+        if op == "undo":
+            if rest:
+                raise PspError(usage)
+            if not undo.is_file():
+                raise PspError("scan: nothing to undo")
+            os.replace(undo, path)
+            scan = pspscan.Scan.load(path)
+        elif op == "new":
             if len(rest) > 2:
                 raise PspError(usage)
-            width = pspscan.width_of(rest[0]) if rest else 4
-            value = pspscan.number(rest[1], width) if len(rest) == 2 else None
+            kind = pspscan.type_of(rest[0]) if rest else "32"
+            value = pspscan.text_value(rest[1], kind) if len(rest) == 2 else None
             user = [x for x in p.mem()["partitions"] if x["pid"] == 2]     # a game's memory
             if not user:
                 raise PspError("scan: the PSP did not report its user memory")
-            scan = pspscan.Scan.new(p.peek, user[0]["start"], user[0]["size"], width, value)
+            scan = pspscan.Scan.new(p.peek, user[0]["start"], user[0]["size"], kind, value)
+            scan.game = p.info().get("game", "")
         else:
             scan = pspscan.Scan.load(path)
             if op != "list":
                 if len(rest) > 1 or op not in pspscan.OPS:
                     raise PspError(usage)
-                scan.refine(p.peek, op, pspscan.number(rest[0], scan.width) if rest else None)
-        if op != "list":
+                value = pspscan.text_value(rest[0], scan.kind) if rest else None
+                game = p.info().get("game", "")
+                if game != scan.game:
+                    print(f"note: the scan was started in {scan.game or '?'}, the PSP now runs {game or '?'}",
+                          file=sys.stderr)
+                scan.refine(p.peek, op, value)
+        if op not in ("list", "undo"):
+            if path.is_file():
+                os.replace(path, undo)
             scan.save(path)
         show = 20
         if op == "list" and rest:
             if len(rest) > 1 or not rest[0].isdigit():
                 raise PspError(usage)
             show = int(rest[0])
-        print(f"{scan.count} address(es), {scan.width * 8}-bit")
+        print(f"{scan.count} address(es), {scan.label}")
         if op == "list" or scan.count <= show:
-            for addr, value in scan.first(show):
-                print(f"  {addr:08X}  {value}  0x{value:0{scan.width * 2}X}")
+            found = scan.peek_first(p.peek, show) if op == "list" else scan.first(show)
+            for addr, value in found:
+                print(f"  {addr:08X}  {scan.show(value)}")
     except pspscan.ScanError as e:
         raise PspError(str(e))
 
 
 def poke_cmd(p: "Psp", cmd: str, args: list[str]) -> None:
     pspscan = sibling("pspscan")
-    top = 4 if cmd == "cheat" else 3
-    if not 2 <= len(args) <= top:
-        raise PspError(f"usage: pspdb {cmd} ADDR VALUE [8|16|32]" + (" [NAME]" if cmd == "cheat" else ""))
     try:
-        width = pspscan.width_of(args[2]) if len(args) > 2 else 4
-        addr, value = pspscan.address(args[0], width), pspscan.number(args[1], width)
+        if cmd == "freeze" and (not args or args[0] == "off"):
+            if not args:
+                frozen = p.freeze(FREEZE_LIST)
+                for addr, value, width in frozen:
+                    print(f"  {addr:08X}  {value}  0x{value:0{width * 2}X}")
+                print(f"{len(frozen)} frozen")
+            elif len(args) <= 2:
+                if len(args) == 2:
+                    p.freeze(FREEZE_REMOVE, pspscan.address(args[1], 1))
+                else:
+                    p.freeze(FREEZE_CLEAR)
+                print("ok")
+            else:
+                raise PspError("usage: pspdb freeze off [ADDR]")
+            return
+        top = 4 if cmd == "cheat" else 3
+        if not 2 <= len(args) <= top:
+            raise PspError(f"usage: pspdb {cmd} ADDR VALUE [8|16|32|float]" + (" [NAME]" if cmd == "cheat" else ""))
+        kind = pspscan.type_of(args[2]) if len(args) > 2 else "32"
+        width = pspscan.WIDTHS[kind]
+        addr, value = pspscan.address(args[0], width), pspscan.bits(args[1], kind)
         if cmd == "cheat":
-            print("\n".join(pspscan.cheat_lines(addr, value, width, args[3] if len(args) > 3 else f"{addr:08X}")))
+            name = args[3] if len(args) > 3 else f"{addr:08X}"
+            lines = pspscan.cheat_lines(addr, value, width, name)
+            if p.db:
+                cheat_db_add(p, p.db, lines)
+            else:
+                print("\n".join(lines))
             return
     except pspscan.ScanError as e:
         raise PspError(str(e))
-    p.poke(addr, value, width)
     if cmd == "poke":
-        print("ok")
+        p.poke(addr, value, width)
+    else:
+        p.freeze(FREEZE_ADD, addr, value, width)
+    print("ok")
+
+
+def replace_file(path: Path, data: bytes) -> None:
+    """write a whole file, or leave the old one as it was"""
+    tmp = path.with_name(path.name + ".tmp")
+    tmp.write_bytes(data)
+    os.replace(tmp, path)
+
+
+def cheat_db_backup(p: "Psp", db: str, size: int) -> None:
+    """PATH.bak on the PSP, made once and known to be whole"""
+    folder, name = db.rsplit("/", 1)
+    have = [e for e in p.list_dir(folder + "/") if e[2].lower() == name.lower() + ".bak"]
+    if have:
+        # cut short by a power loss: not something to rely on (our own codes add very little)
+        if size - have[0][1] > 64 * 1024:
+            raise PspError(f"cheat --db: {db}.bak is much smaller than {db}; check it, "
+                           "then delete or rename it")
         return
-    print(f"writing {value} to {addr:08X} until Ctrl+C", flush=True)
+    src, dst = db.encode(), (db + ".bak").encode()
+    done = False
     try:
-        while True:
-            time.sleep(0.1)
-            p.poke(addr, value, width)
-    except KeyboardInterrupt:
-        print("stopped")
+        st, _ = p.request(CMD_COPY, len(src), len(dst), extra=src + dst)
+        if st != size:
+            raise PspError(f"cheat --db: cannot back up {db}: {st & 0xFFFFFFFF:#x} (is the card full?)")
+        done = True
+    finally:
+        if not done:                     # a half-made copy would pass for the backup next time
+            try:
+                p.delete(db + ".bak")
+            except (OSError, PspError):
+                print(f"note: delete {db}.bak by hand, it is not complete", file=sys.stderr)
+
+
+def cheat_db_add(p: "Psp", db: str, lines: list[str]) -> None:
+    """add a code to a CWCheat database under the running game's ID"""
+    pspscan = sibling("pspscan")
+    game = p.info().get("game", "")
+    if not re.fullmatch(r"[A-Z]{4}-?\d{5}", game):
+        raise PspError(f"cheat --db: start the game first (the PSP runs {game or 'no game'!r})")
+    if not re.match(r"(ms0|ef0):", db, re.I):
+        path, bak = Path(db), Path(db + ".bak")
+        old = path.read_bytes() if path.is_file() else b""
+        if old and not bak.exists():
+            replace_file(bak, old)
+        replace_file(path, pspscan.db_add(old, game, lines))
+    else:
+        if "/" not in db:
+            raise PspError("cheat --db: give the path as ms0:/folder/file")
+        old = p.get_file(db)
+        cheat_db_backup(p, db, len(old))
+        try:
+            p.put_file(pspscan.db_add(old, game, lines), db)
+        except (OSError, PspError) as e:
+            raise PspError(f"{e}; {db} may be damaged, the original is {db}.bak")
+    print(f"added to {db} under {pspscan.db_id(game)}")
 
 
 def run_line(p: "Psp", words: list[str], ms: int) -> None:
@@ -1780,9 +1886,10 @@ def run_line(p: "Psp", words: list[str], ms: int) -> None:
     if o.ip or o.link != "auto" or o.host0 or o.port:
         raise PspError("--ip/--usb/--wifi/--psplink/--host0/--port are not allowed inside a script "
                        "(give them to pspdb itself)")
-    if o.cmd in ("script", "find", "test", "symbolize", "freeze"):
+    if o.cmd in ("script", "find", "test", "symbolize"):
         raise PspError(f"{o.cmd} cannot run inside a script")
     try:
+        p.db = o.db
         rc = command(p, o.cmd, o.args, o.ms)
     except (OSError, ValueError, struct.error, zlib.error) as e:
         p.close()
@@ -2218,6 +2325,7 @@ def main(argv: list[str]) -> int:
         return run_test(o)
     p = Psp(o.ip, o.link)
     try:
+        p.db = o.db
         if command(p, o.cmd, o.args, o.ms) == 2:
             ap.print_help()
             return 2

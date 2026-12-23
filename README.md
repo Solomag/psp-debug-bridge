@@ -336,7 +336,7 @@ pspdb plugins rollback                     # the list from before the last chang
 pspdb plugins history                      # every list pspdb replaced, kept in plugins-history/ on the PC
 ```
 
-The last word of `install` says where the plugin loads: `vsh` (the XMB), `umd` and `game` (games), `homebrew`, `pops` (PS1), `always`, or a game ID; several with commas. `install` also takes a folder with one `.prx`; other files that are already on the PSP (settings) are left alone. A `.prx` that is replaced or deleted is kept on the PC in `plugins-history/files/`.
+The last word of `install` says where the plugin loads: `vsh` (the XMB), `umd` and `game` (games), `homebrew`, `pops` (PS1), `always`, or a game ID; several with commas. `install` also takes a folder with one `.prx`; other files that are already on the PSP (settings) are left alone. A `.prx` that is replaced or deleted is kept on the PC in `plugins-history/files/`. The history does not tell PSPs apart: with several, look before you use `rollback` with a number.
 
 **If the PSP does not boot after a change,** switch it off and on again. pspdb leaves the old list next to the new one. On the first boot it waits for the XMB to run for about 20 seconds; if that never happened, the second boot puts the old list back and restarts the PSP. If the PSP hangs on that boot too (a plugin that hangs while it is being loaded, or an ARK too old to hold the other plugins back), switch it off and on once more: the old list is already in place. After that `pspdb plugins` says that the change was taken back.
 
@@ -346,7 +346,8 @@ This does not help when:
 - pspdb itself is switched off, damaged or too old;
 - the XMB hangs later than those 20 seconds, or only in one of its menus;
 - a game hangs because of a `game` plugin: the XMB still boots, so use `pspdb plugins rollback`;
-- the plugin is in another list (ARK's own folder, or `ef0:` on a PSP Go).
+- the plugin is in another list (ARK's own folder, or `ef0:` on a PSP Go);
+- the power goes off in the very moment the list is being replaced: then there may be no `PLUGINS.TXT` and no plugin starts, pspdb included. Put the Memory Stick into a card reader and rename `PLUGINS.TXT.pspdb-prev` to `PLUGINS.TXT`.
 
 Then hold **R** while powering on for ARK's recovery menu, and switch the plugin off there. The old list is also on the Memory Stick as `PLUGINS.TXT.pspdb-prev`.
 

@@ -385,12 +385,16 @@ def rollback_cmd(p, text: str, ref: str) -> None:
     if new == text:
         print("the PSP has that list already, nothing to do")
         return
+    gone = [f for f in dict.fromkeys(full(x.path) for _i, x in lines(new) if x.on)
+            if f.lower().startswith("ms0:/") and not pspfiles.exists(p, f)]
     if pspfiles.find(names, TRYING.rsplit("/", 1)[1]):
         # the change on trial is judged by hand; the list that did boot stays the one to go back to
         pspfiles.rename(p, TRYING, ARMED, replace=True)
     guard = apply(p, text, new, back_again=True)
     for _i, x in lines(new):
         print(f"{x.state:>4}  {x.where:<9} {x.path}")
+    for f in gone:
+        print(f"warning: {f} is not on the PSP, so it will not load (deleted ones are kept in {HISTORY / 'files'})")
     report(text, new, guard)
 
 

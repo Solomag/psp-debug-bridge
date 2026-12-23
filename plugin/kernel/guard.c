@@ -11,7 +11,8 @@
  *           already read the bad list and would start the rest of it after us.
  * Not covered: a plugin that hangs before ours in the list, pspdb itself off or
  * broken, a hang after the XMB was seen working, ARK's own list in its folder
- * or on ef0:. The state is the file's name, so each step is one rename.
+ * or on ef0:. The state is the file's name, so each step is one rename; only putting the
+ * list back takes two, and power lost right between them leaves no PLUGINS.TXT.
  * A game started before the XMB was judged proves nothing (START at power-on boots
  * without plugins): the check starts over with the next XMB.
  */

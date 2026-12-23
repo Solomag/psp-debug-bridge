@@ -267,6 +267,13 @@ class PluginsTest(unittest.TestCase):
         self.refused(FakePsp(c), "several plugins", "remove", ".prx")
         self.refused(FakePsp(c), "no line", "remove", "clock")
 
+    def test_rollback_names_a_deleted_plugin(self):
+        p = FakePsp(card(TEXT + b"vsh, ef0:/SEPLUGINS/x.prx, on\r\n"))       # ef0: is only on a PSP Go
+        self.plugins(p, "remove", "clock.prx", "files")
+        out = self.plugins(p, "rollback")
+        self.assertIn("clock.prx is not on the PSP", out)
+        self.assertNotIn("pspdb.prx is not on the PSP", out)
+
     def test_rollback(self):
         c = card()
         self.plugins(FakePsp(c), "off", "clock")

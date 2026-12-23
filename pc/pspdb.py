@@ -12,6 +12,9 @@ Usage (python -X utf8 pspdb.py ...):
   pspdb home                    HOME menu (in a game; close it with pspdb press o)
   pspdb exit                    quit the game to the XMB (plugin answers again after ~1.5 min)
   pspdb release                 release everything
+  pspdb record FILE SECONDS     record the buttons and the stick on the PSP (also: record start, then
+                                record stop FILE); FILE is text: FRAMES BUTTONS [LX LY] per line
+  pspdb replay FILE             play such a file back on the PSP, frame by frame (replay stop to abort)
   pspdb get PSP_PATH [file]     copy a file from the PSP (e.g. ms0:/SEPLUGINS/pspdb/pspdb.log)
   pspdb put file PSP_PATH       copy a file to the PSP (re-read and compared)
   pspdb log [N]                 last N lines of the plugin log (default 40)
@@ -123,7 +126,9 @@ CHUNKED = 0xFFFFFFFF
 CMD_PING, CMD_SHOT, CMD_INPUT, CMD_HOME, CMD_EXIT, CMD_GETFILE, CMD_PUTFILE = 1, 2, 3, 4, 5, 6, 7
 CMD_DELETE, CMD_LIST, CMD_MKDIR, CMD_INFO, CMD_REBOOT, CMD_RUN, CMD_SCREEN = 8, 9, 10, 11, 12, 13, 14
 CMD_PS, CMD_LOAD, CMD_PAD, CMD_FPS, CMD_USB, CMD_COPY, CMD_SYNC = 15, 16, 17, 18, 19, 20, 21
-CMD_MEM, CMD_PEEK, CMD_TRACE, CMD_POKE, CMD_FREEZE = 22, 23, 24, 25, 26
+CMD_MEM, CMD_PEEK, CMD_TRACE, CMD_POKE, CMD_FREEZE, CMD_MACRO = 22, 23, 24, 25, 26, 27
+MACRO_STATUS, MACRO_RECORD, MACRO_STOP, MACRO_PLAY, MACRO_READ, MACRO_LOAD = 0, 1, 2, 3, 4, 5
+MACRO_IDLE, MACRO_RECORDING, MACRO_PLAYING = 0, 1, 2
 FREEZE_ADD, FREEZE_REMOVE, FREEZE_CLEAR, FREEZE_LIST = 0, 1, 2, 3
 TRACE_STATUS, TRACE_START, TRACE_STOP, TRACE_READ = 0, 1, 2, 3
 TRACE_REC = struct.Struct("<IIHBBiI4IiII32s")   # rc_trace_rec
@@ -929,6 +934,19 @@ class Psp:
                    else "not the PSP's user memory, or not aligned", -4: "16 addresses are frozen already"}.get(st, "")
             raise PspError(f"freeze: {st}" + (f" ({why})" if why else ""))
         return [struct.unpack_from("<3I", data, i * 12) for i in range(len(data) // 12)]
+
+    def macro(self, op: int, arg: int = 0, data: bytes = b"") -> tuple[int, bytes]:
+        st, out = self.request(CMD_MACRO, op, arg, len(data), extra=data)
+        if st < 0:
+            why = {-1: "plugin older than 2.10?", -2: "a recording or a replay is running (record stop / replay stop)",
+                   -3: "nothing to replay", -4: "too long"}.get(st, "")
+            raise PspError(f"record/replay: {st & 0xFFFFFFFF:#x}" if st < -100 else
+                           f"record/replay: {st}" + (f" ({why})" if why else ""))
+        return st, out
+
+    def macro_status(self) -> tuple[int, int, int]:
+        """(state, steps, step being played)"""
+        return struct.unpack_from("<3I", self.macro(MACRO_STATUS)[1])
 
     def trace_cmd(self, op: int, arg: int = 0) -> int:
         st, _ = self.request(CMD_TRACE, op, arg)
@@ -1978,6 +1996,80 @@ def run_script(p: "Psp", path: Path, ms: int) -> None:
     print(f"script done: {len(lines)} commands, {time.monotonic() - t0:.1f} s")
 
 
+def macro_module():
+    here = str(Path(__file__).resolve().parent)     # python -I leaves it out of sys.path
+    if here not in sys.path:
+        sys.path.append(here)
+    import pspmacro
+    return pspmacro
+
+
+def record_cmd(p: "Psp", args: list[str]) -> None:
+    usage = "usage: pspdb record FILE SECONDS | record start | record stop FILE"
+    pspmacro = macro_module()
+
+    def save(path: str) -> None:
+        p.macro(MACRO_STOP)
+        data = p.macro(MACRO_READ)[1]
+        if not data:
+            raise PspError("record: nothing was recorded (record start first)")
+        Path(path).write_text(pspmacro.to_text(data, BUTTONS), encoding="utf-8")
+        print(f"{path}: {pspmacro.seconds(data):.1f} s, {len(data) // pspmacro.STEP.size} steps")
+
+    if args == ["start"]:
+        p.macro(MACRO_RECORD)
+        print("recording; `pspdb record stop FILE` saves it")
+    elif len(args) == 2 and args[0] == "stop":
+        save(args[1])
+    elif len(args) == 2:
+        try:
+            limit = int(args[1])
+        except ValueError:
+            raise PspError(usage)
+        if not 1 <= limit <= 3600:
+            raise PspError("record: 1 to 3600 seconds")
+        p.macro(MACRO_RECORD, limit)
+        print(f"recording {limit} s")
+        p.close()
+        time.sleep(limit * 1.001 + 0.3)      # the PSP counts 59.94 vblanks a second
+        save(args[0])
+    else:
+        raise PspError(usage)
+
+
+def replay_cmd(p: "Psp", args: list[str]) -> None:
+    if len(args) != 1:
+        raise PspError("usage: pspdb replay FILE | replay stop")
+    if args[0] == "stop":
+        p.macro(MACRO_STOP)
+        print("ok")
+        return
+    pspmacro = macro_module()
+    try:
+        data = pspmacro.from_text(Path(args[0]).read_text(encoding="utf-8-sig"), parse_buttons)
+    except pspmacro.MacroError as e:
+        raise PspError(f"replay: {args[0]}: {e}")
+    size = pspmacro.CHUNK * pspmacro.STEP.size
+    for i in range(0, len(data), size):
+        p.macro(MACRO_LOAD, i // pspmacro.STEP.size, data[i:i + size])
+    p.macro(MACRO_PLAY)
+    length = pspmacro.seconds(data)
+    print(f"replaying {length:.1f} s")
+    try:
+        p.close()           # the PSP serves one client at a time: leave room for `replay stop`
+        time.sleep(length)
+        end = time.monotonic() + 10
+        while p.macro_status()[0] == MACRO_PLAYING:
+            if time.monotonic() > end:
+                raise PspError("replay: still running (replay stop)")
+            p.close()
+            time.sleep(0.2)
+    except KeyboardInterrupt:
+        p.macro(MACRO_STOP)
+        raise
+    print("ok")
+
+
 def command(p: "Psp", cmd: str, args: list[str], ms: int) -> int:
     """Run one command; 2 = unknown command. Errors raise PspError."""
     if cmd in ("shot", "put", "get", "rm", "run", "load", "view", "press", "info", "ls", "mkdir") and not Psp._version_warned:
@@ -2155,6 +2247,10 @@ def command(p: "Psp", cmd: str, args: list[str], ms: int) -> int:
             print("\n".join(hexdump(data, addr)))
     elif cmd == "scan":
         scan_cmd(p, args)
+    elif cmd == "record":
+        record_cmd(p, args)
+    elif cmd == "replay":
+        replay_cmd(p, args)
     elif cmd in ("poke", "freeze", "cheat"):
         poke_cmd(p, cmd, args)
     elif cmd == "trace":

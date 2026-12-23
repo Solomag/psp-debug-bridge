@@ -286,6 +286,16 @@ static void apply_latch_any(SceCtrlLatch *l, int consume)
 static int h_peek_latch(SceCtrlLatch *l) { int r = o_peek_latch(l); if (r >= 0) apply_latch_any(l, 0); return r; }
 static int h_read_latch(SceCtrlLatch *l) { int r = o_read_latch(l); if (r >= 0) apply_latch_any(l, 1); return r; }
 
+/* what a game would read now, remote buttons included (macro.c) */
+int ctrl_sample(SceCtrlData *pad)
+{
+    if (!o_peek_pos)
+        return -1;
+    int r = o_peek_pos(pad, 1);
+    apply(pad, r, 0);
+    return r;
+}
+
 static int hook_in(const char *mod, const char *lib, u32 nid, void *repl, void **orig)
 {
     u32 f = sctrlHENFindFunction(mod, lib, nid);
@@ -367,7 +377,7 @@ static int user_range_ok(const void *p, unsigned int len)
 }
 
 /* a buffer from the caller: any address from a kernel caller (our USB link, k1 = 0), else user memory only */
-static int caller_buf_ok(int k1, const void *p, unsigned int len)
+int caller_buf_ok(int k1, const void *p, unsigned int len)
 {
     return (k1 & 0x100000) ? user_range_ok(p, len) : p != NULL;
 }

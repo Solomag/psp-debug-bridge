@@ -55,6 +55,7 @@ enum {
     RC_CMD_POKE    = 25, /* a = address, b = value, c = width 1|2|4: write user memory; status = result */
     RC_CMD_FREEZE  = 26, /* a = address, b = value, c = RC_FREEZE_* << 8 | width.
                           * LIST: status = count, then count rc_freeze */
+    RC_CMD_MACRO  = 27,  /* a = RC_MACRO_*, b = its argument; see below */
     RC_CMD_PROF    = 40, /* a = RC_PROF_*; see below */
     RC_CMD_RENAME  = 45, /* a, b = old and new path length, both follow; c = 1: replace; a = b = 0: -2 */
     RC_CMD_HASH    = 46, /* a = path length, path follows; status = file size, then its SHA-1 (20 bytes) */
@@ -63,6 +64,17 @@ enum {
 
 enum { RC_FREEZE_ADD = 0, RC_FREEZE_REMOVE = 1, RC_FREEZE_CLEAR = 2, RC_FREEZE_LIST = 3 };
 #define RC_FREEZE_MAX   16
+/* MACRO: RECORD (b = seconds, 0 = until STOP), STOP, PLAY -> status; STATUS -> rc_macro_status;
+ * READ -> status 0, then the steps chunked; LOAD: b = first step, c = bytes, they follow */
+enum { RC_MACRO_STATUS = 0, RC_MACRO_RECORD = 1, RC_MACRO_STOP = 2, RC_MACRO_PLAY = 3,
+       RC_MACRO_READ = 4, RC_MACRO_LOAD = 5 };
+enum { RC_MACRO_IDLE = 0, RC_MACRO_RECORDING = 1, RC_MACRO_PLAYING = 2 };
+#define RC_MACRO_MAX    2048     /* steps */
+#define RC_MACRO_CHUNK  64       /* steps in one LOAD */
+/* SELECT..SQUARE, HOME, VOL+/-, SCREEN, NOTE */
+#define RC_MACRO_BUTTONS 0x00F1F3F9u
+typedef struct { unsigned short frames; unsigned char lx, ly; unsigned int buttons; } rc_step;
+typedef struct { unsigned int state, count, pos; } rc_macro_status;
 typedef struct { unsigned int addr, value, width; } rc_freeze;
 
 /*

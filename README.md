@@ -282,6 +282,16 @@ With `trace=1` in `pspdb.ini` the hooks go in when ARK loads the plugin, which i
 
 The trace's hooks are tried at start and logged in `pspdb.log` (`trace: N functions hooked`; a function that starts with a branch is left alone and logged).
 
+## Recording the buttons
+
+```
+pspdb record start            # play on the PSP itself, then
+pspdb record stop jump.txt    # save what was pressed (or `pspdb record jump.txt 10` for 10 seconds)
+pspdb replay jump.txt         # the PSP plays it back; `pspdb replay stop` aborts
+```
+
+The PSP records and replays by itself, once per screen refresh, so the link does not affect the timing. The file is text, one state per line: `FRAMES BUTTONS [LX LY]` (59.94 frames a second, `-` for no button, stick 0..255), so it can be edited or written by hand; `replay` also works inside `pspdb script` and `pspdb test` scenarios. It replays in real time: a game that lags or draws random things will not do exactly the same.
+
 ## Memory scanner
 
 Find where a game keeps a value (health, money, ammo), change it, hold it, or turn it into a CWCheat code. The search runs on the PC; the PSP only sends its memory, so nothing is taken from the game.

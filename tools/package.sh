@@ -21,7 +21,7 @@ for f in "${FILES[@]}"; do mkdir -p "$STAGE/$(dirname "$f")"; cp "dist/$f" "$STA
 cp plugin/ICON0.PNG "$STAGE/SEPLUGINS/pspdb/ICON0.PNG"
 cp README.md README.ru.md SECURITY.md LICENSE THIRD-PARTY-NOTICES.txt "$STAGE/"
 mkdir -p "$STAGE/pc"
-cp pc/pspdb.py pc/pspsym.py pc/psptest.py pc/pspscan.py pc/pspdb pc/pspdb.cmd "$STAGE/pc/"
+cp pc/pspdb.py pc/pspsym.py pc/psptest.py pc/pspscan.py pc/pspmacro.py pc/pspdb pc/pspdb.cmd "$STAGE/pc/"
 printf 'pyusb\nlibusb-package\n' > "$STAGE/pc/requirements.txt"
 ZIP="$ROOT/dist/pspdb-$VER.zip"
 rm -f "$ZIP"

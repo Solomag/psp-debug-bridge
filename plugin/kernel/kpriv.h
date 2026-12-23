@@ -20,6 +20,10 @@ const char *k_net_name(void);       /* off | own | shared | no_memory */
 int k_lock_init(void);
 int k_clock(char *out, int max);     /* local time "YYYY-MM-DD HH:MM:SS" */
 
+int caller_buf_ok(int k1, const void *p, unsigned int len);   /* a buffer a caller passed in */
+struct SceCtrlData;
+int ctrl_sample(struct SceCtrlData *pad);   /* the buttons as a game would read them */
+
 /* meminfo.c */
 void trace_boot(int kb);              /* module_start with trace=1: hooks and buffer before the game loads */
 

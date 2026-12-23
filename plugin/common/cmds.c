@@ -383,6 +383,37 @@ static int cmd_freeze(const rc_req *q)
     return r == 0 && n ? tx_send(list, n * sizeof(list[0])) : r;
 }
 
+static int cmd_macro(const rc_req *q)
+{
+    rc_step buf[RC_MACRO_CHUNK];
+    if (q->a == RC_MACRO_LOAD) {
+        if (q->c > sizeof(buf) || q->c % sizeof(buf[0]))
+            return -1;                  /* cannot tell where the next request starts */
+        if (q->c && tx_recv(buf, q->c, 30000) < 0)
+            return -1;
+        return send_resp(rcMacro(RC_MACRO_LOAD, q->b, buf, q->c), 0);
+    }
+    if (q->a == RC_MACRO_STATUS) {
+        rc_macro_status st;
+        int r = rcMacro(RC_MACRO_STATUS, 0, &st, sizeof(st));
+        if (r < 0) return send_resp(r, 0);
+        r = send_resp(0, sizeof(st));
+        return r == 0 ? tx_send(&st, sizeof(st)) : r;
+    }
+    if (q->a != RC_MACRO_READ)
+        return send_resp(rcMacro(q->a, q->b, NULL, 0), 0);
+    int first = 0, n = rcMacro(RC_MACRO_READ, 0, buf, sizeof(buf));
+    if (n < 0) return send_resp(n, 0);
+    int ok = send_resp(0, RC_LEN_CHUNKED) == 0;
+    while (ok && n > 0) {
+        ok = send_chunk(buf, n * sizeof(buf[0])) == 0;
+        first += n;
+        n = rcMacro(RC_MACRO_READ, first, buf, sizeof(buf));
+    }
+    if (ok) ok = send_chunk(NULL, 0) == 0;
+    return ok ? 0 : -1;
+}
+
 /* TRACE: a = RC_TRACE_*, b = its argument */
 static int cmd_trace(const rc_req *q)
 {
@@ -466,6 +497,8 @@ static int skip_payload(const rc_req *q)
         left = q->c ? q->a : q->a + q->b; break;
     case RC_CMD_COPY:
         left = q->a + q->b; break;
+    case RC_CMD_MACRO:
+        left = q->a == RC_MACRO_LOAD ? q->c : 0; break;
     }
     while (left) {
         int n = left > sizeof(sink) ? (int)sizeof(sink) : (int)left;
@@ -531,6 +564,7 @@ static int cmd_dispatch(const rc_req *q)
     case RC_CMD_POKE:    r = send_resp(rcPoke(q->a, q->b, (int)q->c), 0); break;
     case RC_CMD_TRACE:   r = cmd_trace(q); break;
     case RC_CMD_FREEZE:  r = cmd_freeze(q); break;
+    case RC_CMD_MACRO:   r = cmd_macro(q); break;
     default:             r = send_resp(-1, 0); break;
     }
     if (locked) rcLock(0);

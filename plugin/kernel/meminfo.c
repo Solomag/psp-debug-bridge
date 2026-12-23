@@ -58,15 +58,6 @@ static int kptr_ok(const void *p)
     return a >= 0x88000000 && a < 0x8C000000;
 }
 
-/* a buffer from the caller: any address from a kernel caller (k1 = 0), else user memory only */
-static int caller_buf_ok(int k1, const void *p, unsigned int len)
-{
-    u32 a = (u32)p;
-    if (!(k1 & 0x100000))
-        return p != NULL;
-    return a && !(a & 0x80000000) && !((a + len) & 0x80000000) && a + len >= a;
-}
-
 /* ------------------------------------------------------------------ */
 /* which memory can be read                                            */
 /* ------------------------------------------------------------------ */

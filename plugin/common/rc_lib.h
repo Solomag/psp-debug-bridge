@@ -8,6 +8,7 @@
 
 int rcReadRows(int y, int n, void *dst);
 int rcInput(unsigned int buttons, unsigned int ms, unsigned int analog);
+int rcMacro(int op, unsigned int arg, void *buf, int size);   /* RC_MACRO_* */
 int rcPowerTick(void);
 int rcHome(void);
 int rcExitGame(void);

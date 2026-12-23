@@ -2,7 +2,7 @@
 
 Full release notes are on the [Releases](../../releases) page. Updating: copy `SEPLUGINS/pspdb/` over the old one and reboot the PSP; take `pc/` from the same release.
 
-## Not released yet
+## 2.8.1
 - Fix: a screenshot failed with PSPLink and `trace=1` (no kernel memory left for it). It now borrows user memory for the moment of the shot. Tried on a PSP-3000.
 
 ## 2.8.0

@@ -13,7 +13,6 @@ from __future__ import annotations
 
 import json
 import math
-import re
 import struct
 import sys
 import time
@@ -36,7 +35,8 @@ OUT = "pspdb-profile.speedscope.json"
 USAGE = ("usage: pspdb profile [SECONDS] [--elf app.elf] [--rate HZ] [--thread NAME] [--module NAME] "
          "[--out FILE.json] [--json]")
 INTERRUPT = "(interrupt)"
-JR_RA = 0x03E00008
+IDLE = "(idle)"
+JR_RA, HALT = 0x03E00008, 0x70000000
 
 
 class ProfError(Exception):
@@ -61,6 +61,24 @@ def _threads(p) -> dict[int, str]:
     if not out:
         raise ProfError("profile: the PSP could not list its threads")
     return out
+
+
+def _find_idle(p, samples: list[tuple], threads: dict[int, str]) -> None:
+    """Name the kernel's idle thread, which its thread list leaves out: it waits at a `halt`."""
+    unlisted: dict[int, Counter] = {}
+    for pc, _ra, ctx, _caller in samples:
+        if ctx and ctx not in threads:
+            unlisted.setdefault(ctx, Counter())[pc] += 1
+    for ctx, pcs in unlisted.items():
+        pc = pcs.most_common(1)[0][0]
+        if not pc & 0x80000000:
+            continue
+        try:                    # the interrupt that ends the halt is taken a few instructions later
+            code = p.peek(pc - 32, 36)
+        except Exception:
+            continue
+        if (HALT,) in struct.iter_unpack("<I", code):
+            threads[ctx] = IDLE
 
 
 def _modules(p) -> list[dict]:
@@ -102,7 +120,9 @@ def collect(p, seconds: float, rate: int, sleep=time.sleep) -> dict:
                                             for a in after)]
     if not count or not us:
         raise ProfError("profile: no samples (did the timer start? see pspdb log)")
-    return {"samples": list(SAMPLE.iter_unpack(data)), "seconds": us / 1e6, "rate": count / (us / 1e6),
+    samples = list(SAMPLE.iter_unpack(data))
+    _find_idle(p, samples, threads)
+    return {"samples": samples, "seconds": us / 1e6, "rate": count / (us / 1e6),
             "set_rate": set_rate, "threads": threads, "modules": after}
 
 
@@ -219,11 +239,6 @@ def check_build(p, names: Names, pcs: Counter) -> str | None:
 
 # ---------------------------------------------------------------- report
 
-def _idle(thread: str, pc: int) -> bool:
-    """the kernel's idle threads; a program may name its own thread so"""
-    return bool(pc & 0x80000000 and re.fullmatch(r"idle\d*", thread))
-
-
 def analyze(run: dict, names: Names, thread: str = "") -> dict:
     """The machine format; `stacks` (one per counted sample) is for speedscope and not printed."""
     total, idle = len(run["samples"]), 0
@@ -234,10 +249,10 @@ def analyze(run: dict, names: Names, thread: str = "") -> dict:
     for pc, ra, ctx, caller in run["samples"]:
         name = run["threads"].get(ctx, f"(ended thread {ctx:08X})") if ctx else INTERRUPT
         by_thread[name] += 1
-        idle += _idle(name, pc)
+        idle += name == IDLE
         if thread and thread.lower() not in name.lower():
             continue
-        if not thread and _idle(name, pc):
+        if not thread and name == IDLE:
             continue
         key = (pc, ra, caller)
         if key not in cache:

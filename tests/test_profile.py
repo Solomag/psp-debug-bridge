@@ -29,7 +29,7 @@ class FakePsp:
 
     def __init__(self, samples, threads=None, status=None, fail=None, us=1_000_000):
         self.samples, self.us = samples, us
-        self.threads = threads or {MAIN: "user_main", IDLE: "idle0"}
+        self.threads = threads or {MAIN: "user_main"}
         self.fail = fail or {}
         self.status = status
         self.ops = []
@@ -56,6 +56,8 @@ class FakePsp:
                 ["2", "sceKernelLibrary", f"{KERNEL:x}", "1000", "0", "0", "1007"]], []
 
     def peek(self, addr, length):
+        if addr & 0x80000000:       # the kernel's idle loop: halt at KERNEL - 16
+            return b"".join(struct.pack("<I", 0x70000000 if addr + i == KERNEL - 16 else 0) for i in range(0, length, 4))
         return b"".join(struct.pack("<I", 0xFFFFFFFF if self.garbage else self.elf.word(addr - B + i) or 0)
                         for i in range(0, length, 4))
 
@@ -131,11 +133,15 @@ class Profile(unittest.TestCase):
         self.assertEqual(r["idle_percent"], 60.0)
         self.assertEqual(sum(f["samples"] for f in r["functions"]), 4)
         self.assertEqual({t["name"]: t["samples"] for t in r["threads"]},
-                         {"idle0": 6, "user_main": 2, "(interrupt)": 1, "(ended thread 88309990)": 1})
+                         {"(idle)": 6, "user_main": 2, "(interrupt)": 1, "(ended thread 88309990)": 1})
 
     def test_a_programs_own_idle_thread_counts(self):
-        r = measure(FakePsp([user(4, thread=IDLE)] * 3 + [(KERNEL, 0, IDLE, 0)]))
-        self.assertEqual((r["idle_percent"], r["functions"][0]["samples"]), (25.0, 3))
+        psp = FakePsp([user(4)] * 3 + [(KERNEL, 0, MAIN, 0)], {MAIN: "idle0"})
+        self.assertEqual((measure(psp)["idle_percent"], measure(psp)["functions"][0]["samples"]), (0.0, 3))
+
+    def test_an_ended_thread_is_not_idle(self):
+        r = measure(FakePsp([(KERNEL + 0x100, 0, 0x88309990, 0)] * 3))      # no halt there
+        self.assertEqual((r["idle_percent"], r["threads"][0]["name"]), (0.0, "(ended thread 88309990)"))
 
     def test_no_thread_list(self):
         psp = FakePsp([user(4)])

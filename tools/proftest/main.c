@@ -4,6 +4,9 @@
  * second thread waits for vblank and spends the time in sceKernelDcacheWritebackAll,
  * a system call. g_rounds counts finished rounds: read twice (pspdb peek) it gives
  * the program's speed, with and without the profiler.
+ * The main thread never waits, so it runs below the plugin's threads (priority 48
+ * in pspdb.ini): at the usual 32 it would leave them no time and the PSP would
+ * drop off the network.
  */
 #include <pspkernel.h>
 #include <pspdisplay.h>
@@ -50,6 +53,7 @@ int main(void)
 {
     SceUID th = sceKernelCreateThread("flusher", flusher, 0x18, 0x1000, THREAD_ATTR_USER, NULL);
     if (th >= 0) sceKernelStartThread(th, 0, NULL);
+    sceKernelChangeThreadPriority(sceKernelGetThreadId(), 0x50);
     for (;;)
         one_round();
 }

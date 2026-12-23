@@ -1632,14 +1632,13 @@ def battery_report(text: str, last: int) -> list[str]:
 
 
 def press_or_home(p: "Psp", mask: int, ms: int) -> None:
-    """HOME always goes through the system call that opens the HOME menu
-    (a raw held HOME bit would reach the menu itself); other buttons are pressed."""
-    if mask & BUTTONS["home"]:
+    """HOME alone goes through the system call that opens the HOME menu. In a
+    combination it is pressed like any button, so plugins see it (HOME+R: TempAR)."""
+    if mask == BUTTONS["home"]:
         st, _ = p.request(CMD_HOME)
         if st < 0:
             raise PspError(f"home not available ({st})")
-        mask &= ~BUTTONS["home"]
-    if mask:
+    else:
         p.input(mask, ms)
 
 

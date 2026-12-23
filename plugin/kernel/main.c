@@ -546,6 +546,12 @@ int rcShotBegin(int half)
     shot_free();
     s_half = half == 1;
     s_zblk = kalloc("rc_z", Z_ARENA_SIZE + SHOT_W * SHOT_STRIP * 2, &a);
+    if (s_zblk < 0) {
+        /* PSPLink and the trace buffer can leave the kernel partition without
+         * room: borrow user memory until rcShotEnd */
+        s_zblk = sceKernelAllocPartitionMemory(2, "rc_z", PSP_SMEM_High, Z_ARENA_SIZE + SHOT_W * SHOT_STRIP * 2, NULL);
+        a = s_zblk >= 0 ? sceKernelGetBlockHeadAddr(s_zblk) : NULL;
+    }
     if (s_zblk < 0) { ret = s_zblk; goto out; }
     s_arena = a;
     s_strip = (unsigned short *)(s_arena + Z_ARENA_SIZE);

@@ -296,7 +296,7 @@ pspdb freeze 09A1B2C4 999     # keep writing it, until Ctrl+C
 pspdb cheat 09A1B2C4 999 32 health   # the same as a CWCheat code (no PSP needed)
 ```
 
-If the number is not shown on screen, start with `pspdb scan new 16` and narrow with `changed`, `same`, `up`, `down`. Values are whole and unsigned (`-1` is taken as two's complement); floating point is not searched. The state is kept in `pspdb-scan.bin` in the current folder. The first step reads the whole user memory (24 MB, or more with high memory): a few seconds over USB, but minutes over Wi-Fi (about 0.3 MB/s: 40 MB took 2 min 20 s on a PSP-3000); once few addresses are left only their pages are read. The game keeps running while it is read. `freeze` holds the link, so other `pspdb` commands wait or fail until Ctrl+C.
+If the number is not shown on screen, start with `pspdb scan new 16` and narrow with `changed`, `same`, `up`, `down`. Values are whole and unsigned (`-1` is taken as two's complement); floating point is not searched. The state is kept in `pspdb-scan.bin` in the current folder. The first step reads the whole user memory (24 MB, or more with high memory): a few seconds over USB, but minutes over Wi-Fi (about 0.3 MB/s: 40 MB took 2 min 20 s on a PSP-3000, 5 s over USB); once few addresses are left only their pages are read. The game keeps running while it is read. `freeze` holds the link, so other `pspdb` commands wait or fail until Ctrl+C.
 
 ## Similar projects
 

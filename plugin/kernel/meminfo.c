@@ -16,6 +16,7 @@
 #include <pspkernel.h>
 #include <pspsdk.h>
 #include <pspsysmem_kernel.h>
+#include <psputilsforkernel.h>
 #include <pspthreadman.h>
 #include <psploadcore.h>
 #include <systemctrl.h>
@@ -128,6 +129,35 @@ int rcPeek(unsigned int addr, void *dst, int n)
     else {
         memcpy(dst, (const void *)addr, n);
         ret = n;
+    }
+    pspSdkSetK1(k1);
+    return ret;
+}
+
+/* Write 1, 2 or 4 bytes of user memory (where a game keeps its values and code) */
+int rcPoke(unsigned int addr, unsigned int value, int width)
+{
+    int k1 = pspSdkSetK1(0);
+    int ret = 0;
+    u32 seg = addr & 0xE0000000, p = addr & 0x1FFFFFFF;
+    PspSysmemPartitionInfo pi;
+    memset(&pi, 0, sizeof(pi));
+    pi.size = sizeof(pi);
+    if (width != 1 && width != 2 && width != 4)
+        ret = -3;
+    else if (sceKernelQueryMemoryPartitionInfo(2, &pi) < 0
+             || (seg != 0 && seg != 0x40000000) || (addr & (width - 1))
+             || p < (pi.startaddr & 0x1FFFFFFF) || p + width > (pi.startaddr & 0x1FFFFFFF) + pi.memsize)
+        ret = -2;
+    else {
+        /* through the cache even for an uncached address: writing back a dirty
+         * line afterwards would otherwise undo the write */
+        if (width == 1)      *(volatile u8 *)p = value;
+        else if (width == 2) *(volatile u16 *)p = value;
+        else                 *(volatile u32 *)p = value;
+        /* the game may read it uncached, or run it (a patched instruction) */
+        sceKernelDcacheWritebackInvalidateRange((void *)(p & ~63u), 64);
+        sceKernelIcacheInvalidateRange((void *)(p & ~63u), 64);
     }
     pspSdkSetK1(k1);
     return ret;

@@ -49,6 +49,16 @@ Usage (python -X utf8 pspdb.py ...):
                                 all: every partition), free gaps between blocks
   pspdb mem save FILE.json      the partitions, blocks, threads (with stacks) and modules as JSON
   pspdb peek ADDR LEN [FILE]    read memory (hex dump, or saved to FILE)
+  pspdb scan new [8|16|32] [VALUE]  start looking for a value in user memory (all, or holding VALUE)
+  pspdb scan eq|ne|gt|lt VALUE  keep the addresses whose value is now =, !=, >, < VALUE (unsigned)
+  pspdb scan changed|same       ... changed / did not change since the step before
+  pspdb scan up|down [BY]       ... went up / down (by exactly BY)
+  pspdb scan list [N]           the addresses left, with their values (default 20)
+  pspdb poke ADDR VALUE [8|16|32]    write a value into user memory
+  pspdb freeze ADDR VALUE [8|16|32]  keep writing it until Ctrl+C (holds the link: other
+                                commands wait or fail meanwhile)
+  pspdb cheat ADDR VALUE [8|16|32] [NAME]  the same as a CWCheat code (needs no PSP)
+                                (scan keeps its state in pspdb-scan.bin in the current folder)
   pspdb trace start [KB]        record allocations from now on (KB: buffer size in kernel memory)
   pspdb trace stop|status       stop recording / how many records, dropped, hooks
   pspdb trace [show] [FILE.json]  the records in order (and saved as JSON); trace=1 in pspdb.ini
@@ -97,7 +107,7 @@ CHUNKED = 0xFFFFFFFF
 CMD_PING, CMD_SHOT, CMD_INPUT, CMD_HOME, CMD_EXIT, CMD_GETFILE, CMD_PUTFILE = 1, 2, 3, 4, 5, 6, 7
 CMD_DELETE, CMD_LIST, CMD_MKDIR, CMD_INFO, CMD_REBOOT, CMD_RUN, CMD_SCREEN = 8, 9, 10, 11, 12, 13, 14
 CMD_PS, CMD_LOAD, CMD_PAD, CMD_FPS, CMD_USB, CMD_COPY, CMD_SYNC = 15, 16, 17, 18, 19, 20, 21
-CMD_MEM, CMD_PEEK, CMD_TRACE = 22, 23, 24
+CMD_MEM, CMD_PEEK, CMD_TRACE, CMD_POKE = 22, 23, 24, 25
 TRACE_STATUS, TRACE_START, TRACE_STOP, TRACE_READ = 0, 1, 2, 3
 TRACE_REC = struct.Struct("<IIHBBiI4IiII32s")   # rc_trace_rec
 TRACE_EVENTS = [None, "alloc_k", "free_k", "alloc_u", "free_u", "alloc_block", "free_block",
@@ -889,6 +899,12 @@ class Psp:
             raise PspError(f"peek: got {len(data)} of {length} bytes")
         return data
 
+    def poke(self, addr: int, value: int, width: int) -> None:
+        st, _ = self.request(CMD_POKE, addr, value, width)
+        if st < 0:
+            why = {-1: "plugin older than 2.9?", -2: "not the PSP's user memory, or not aligned"}.get(st, "")
+            raise PspError(f"poke {addr:08X}: {st}" + (f" ({why})" if why else ""))
+
     def trace_cmd(self, op: int, arg: int = 0) -> int:
         st, _ = self.request(CMD_TRACE, op, arg)
         return st
@@ -1679,6 +1695,82 @@ def script_lines(text: str) -> list[tuple[int, list[str]]]:
     return out
 
 
+def sibling(name: str):
+    """a module next to this file (python -I leaves the folder out of sys.path)"""
+    here = str(Path(__file__).resolve().parent)
+    if here not in sys.path:
+        sys.path.append(here)
+    return __import__(name)
+
+
+SCAN_FILE = "pspdb-scan.bin"
+
+
+def scan_cmd(p: "Psp", args: list[str]) -> None:
+    pspscan = sibling("pspscan")
+    usage = ("usage: pspdb scan new [8|16|32] [VALUE] | eq|ne|gt|lt VALUE | changed | same | "
+             "up [BY] | down [BY] | list [N]")
+    if not args:
+        raise PspError(usage)
+    op, rest = args[0], args[1:]
+    path = Path(SCAN_FILE)
+    try:
+        if op == "new":
+            if len(rest) > 2:
+                raise PspError(usage)
+            width = pspscan.width_of(rest[0]) if rest else 4
+            value = pspscan.number(rest[1], width) if len(rest) == 2 else None
+            user = [x for x in p.mem()["partitions"] if x["pid"] == 2]     # a game's memory
+            if not user:
+                raise PspError("scan: the PSP did not report its user memory")
+            scan = pspscan.Scan.new(p.peek, user[0]["start"], user[0]["size"], width, value)
+        else:
+            scan = pspscan.Scan.load(path)
+            if op != "list":
+                if len(rest) > 1 or op not in pspscan.OPS:
+                    raise PspError(usage)
+                scan.refine(p.peek, op, pspscan.number(rest[0], scan.width) if rest else None)
+        if op != "list":
+            scan.save(path)
+        show = 20
+        if op == "list" and rest:
+            if len(rest) > 1 or not rest[0].isdigit():
+                raise PspError(usage)
+            show = int(rest[0])
+        print(f"{scan.count} address(es), {scan.width * 8}-bit")
+        if op == "list" or scan.count <= show:
+            for addr, value in scan.first(show):
+                print(f"  {addr:08X}  {value}  0x{value:0{scan.width * 2}X}")
+    except pspscan.ScanError as e:
+        raise PspError(str(e))
+
+
+def poke_cmd(p: "Psp", cmd: str, args: list[str]) -> None:
+    pspscan = sibling("pspscan")
+    top = 4 if cmd == "cheat" else 3
+    if not 2 <= len(args) <= top:
+        raise PspError(f"usage: pspdb {cmd} ADDR VALUE [8|16|32]" + (" [NAME]" if cmd == "cheat" else ""))
+    try:
+        width = pspscan.width_of(args[2]) if len(args) > 2 else 4
+        addr, value = pspscan.address(args[0], width), pspscan.number(args[1], width)
+        if cmd == "cheat":
+            print("\n".join(pspscan.cheat_lines(addr, value, width, args[3] if len(args) > 3 else f"{addr:08X}")))
+            return
+    except pspscan.ScanError as e:
+        raise PspError(str(e))
+    p.poke(addr, value, width)
+    if cmd == "poke":
+        print("ok")
+        return
+    print(f"writing {value} to {addr:08X} until Ctrl+C", flush=True)
+    try:
+        while True:
+            time.sleep(0.1)
+            p.poke(addr, value, width)
+    except KeyboardInterrupt:
+        print("stopped")
+
+
 def run_line(p: "Psp", words: list[str], ms: int) -> None:
     """one line of a script or test scenario: a pspdb command"""
     try:
@@ -1688,7 +1780,7 @@ def run_line(p: "Psp", words: list[str], ms: int) -> None:
     if o.ip or o.link != "auto" or o.host0 or o.port:
         raise PspError("--ip/--usb/--wifi/--psplink/--host0/--port are not allowed inside a script "
                        "(give them to pspdb itself)")
-    if o.cmd in ("script", "find", "test", "symbolize"):
+    if o.cmd in ("script", "find", "test", "symbolize", "freeze"):
         raise PspError(f"{o.cmd} cannot run inside a script")
     try:
         rc = command(p, o.cmd, o.args, o.ms)
@@ -1934,6 +2026,10 @@ def command(p: "Psp", cmd: str, args: list[str], ms: int) -> int:
             print(f"{args[2]}: {len(data)} bytes from {addr:08X}")
         else:
             print("\n".join(hexdump(data, addr)))
+    elif cmd == "scan":
+        scan_cmd(p, args)
+    elif cmd in ("poke", "freeze", "cheat"):
+        poke_cmd(p, cmd, args)
     elif cmd == "trace":
         op = args[0] if args else "show"
         if op == "start":

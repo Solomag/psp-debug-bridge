@@ -282,6 +282,22 @@ With `trace=1` in `pspdb.ini` the hooks go in when ARK loads the plugin, which i
 
 The trace's hooks are tried at start and logged in `pspdb.log` (`trace: N functions hooked`; a function that starts with a branch is left alone and logged).
 
+## Memory scanner
+
+Find where a game keeps a value (health, money, ammo), change it, or turn it into a CWCheat code. The search runs on the PC; the PSP only sends its memory, so nothing is taken from the game.
+
+```
+pspdb scan new 32 100         # every address holding 100 now (8, 16 or 32 bits)
+pspdb scan down 7             # play a bit: keep those that went down by 7
+pspdb scan eq 93              # ... or are 93 now
+pspdb scan list               # what is left, with the values
+pspdb poke 09A1B2C4 999       # write it
+pspdb freeze 09A1B2C4 999     # keep writing it, until Ctrl+C
+pspdb cheat 09A1B2C4 999 32 health   # the same as a CWCheat code (no PSP needed)
+```
+
+If the number is not shown on screen, start with `pspdb scan new 16` and narrow with `changed`, `same`, `up`, `down`. Values are whole and unsigned (`-1` is taken as two's complement); floating point is not searched. The state is kept in `pspdb-scan.bin` in the current folder. The first step reads the whole user memory (24 MB, or more with high memory): a few seconds over USB, but minutes over Wi-Fi (about 0.3 MB/s: 40 MB took 2 min 20 s on a PSP-3000); once few addresses are left only their pages are read. The game keeps running while it is read. `freeze` holds the link, so other `pspdb` commands wait or fail until Ctrl+C.
+
 ## Similar projects
 
 - [PSPLink](https://github.com/pspdev/psplinkusb) (USB). Version [2.0](https://github.com/173210/psplink) also has a Wi-Fi netshell. It is the classic developer shell: file access, loading prx modules, module and thread lists, reset. It needs a USB cable, or the old 1.5 kernel for its Wi-Fi mode, and has no live view or button input.

@@ -517,6 +517,7 @@ static int cmd_dispatch(const rc_req *q)
     case RC_CMD_SYNC:    r = send_resp(RC_USB_RESET_ACK, q->a); break;
     case RC_CMD_MEM:     r = cmd_mem(); break;
     case RC_CMD_PEEK:    r = cmd_peek(q); break;
+    case RC_CMD_POKE:    r = send_resp(rcPoke(q->a, q->b, (int)q->c), 0); break;
     case RC_CMD_TRACE:   r = cmd_trace(q); break;
     default:             r = send_resp(-1, 0); break;
     }

@@ -2,6 +2,9 @@
 
 Full release notes are on the [Releases](../../releases) page. Updating: copy `SEPLUGINS/pspdb/` over the old one and reboot the PSP; take `pc/` from the same release.
 
+## Not released yet
+- `pspdb scan`: find a value in the game's memory by narrowing down (equal, changed, up, down...), with `poke`, `freeze` and `cheat` (CWCheat code). New file `pc/pspscan.py`; the plugin has a new command that writes user memory, so update both.
+
 ## 2.8.1
 - Fix: a screenshot failed with PSPLink and `trace=1` (no kernel memory left for it). It now borrows user memory for the moment of the shot. Tried on a PSP-3000.
 

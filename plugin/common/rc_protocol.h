@@ -52,6 +52,7 @@ enum {
     RC_CMD_MEM     = 22, /* -> chunked text lines, see rcMemItem */
     RC_CMD_PEEK    = 23, /* a = address, b = length; status = length, then the bytes chunked */
     RC_CMD_TRACE   = 24, /* a = RC_TRACE_*; see below */
+    RC_CMD_POKE    = 25, /* a = address, b = value, c = width 1|2|4: write user memory; status = result */
 };
 
 /*

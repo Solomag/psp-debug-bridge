@@ -143,6 +143,50 @@ class PluginsTest(unittest.TestCase):
         self.plugins(FakePsp(c), "rollback")
         self.assertEqual(c.get(pl.LIST), listed.replace(b"clock2.prx, on", b"clock2.prx, off"))
 
+    def test_install_of_a_file_the_list_still_knows(self):
+        """its line is on in the list to go back to, but that was another file"""
+        path = pl.FOLDER + "/clock2/clock2.prx"
+        c = card(TEXT + f"vsh, {path}, on\r\n".encode())
+        self.plugins(FakePsp(c), "install", self.prx, "vsh")
+        self.assertIn(b"clock2.prx, off", c.get(pl.ARMED))
+        c = card(TEXT + f"vsh, {path}, on\r\n".encode())
+        c.put(path, b"old")
+        self.plugins(FakePsp(c), "remove", "clock2", "files")
+        self.plugins(FakePsp(c), "install", self.prx, "vsh")
+        self.assertIn(b"clock2.prx, off", c.get(pl.ARMED))
+
+    def test_install_elsewhere_than_the_list_says(self):
+        old = self.root / "clock.prx"
+        old.write_bytes(PRX)
+        self.refused(FakePsp(card()), "two copies", "install", old, "vsh")
+
+    def test_rollback_of_a_hung_xmb_cut_anywhere(self):
+        """the good list stays the one to go back to, at every step"""
+        bad = TEXT + b"vsh, bad.prx, on\r\n"
+
+        def hung():
+            c = card(bad)
+            c.put(pl.TRYING, TEXT)
+            c.put(pl.PREV, TEXT)
+            return c
+        p = FakePsp(hung())
+        self.plugins(p, "rollback")
+        for n in range(p.count):
+            for how in (LOST, HALF, UNANSWERED):
+                for good in (True, False):
+                    c = hung()
+                    q = FakePsp(c)
+                    q.cut = (n, how, good)
+                    with contextlib.suppress(pspdb.PspError):
+                        self.plugins(q, "rollback")
+                    self.assertIn(c.get(pl.LIST), (TEXT, bad))
+                    self.assertEqual(c.get(pl.ARMED) or c.get(pl.TRYING), TEXT)
+                    q.down, q.cut = False, None
+                    self.plugins(q, "rollback")
+                    if c.get(pl.LIST) == bad:           # it was done, and this one took it back
+                        self.assertEqual(c.get(pl.PREV), TEXT)
+                    self.assertEqual(c.get(pl.ARMED) or c.get(pl.TRYING), TEXT)
+
     def test_install_does_not_take_busy_for_absent(self):
         d = self.root / "tool"
         d.mkdir()

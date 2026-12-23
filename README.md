@@ -168,7 +168,7 @@ The PC tool always uses TCP 5560 and UDP 5561, so leave `port` at 5560.
 
 Each round of testing your own plugin is the same steps: copy the new build, turn it on, reboot, start a game, wait, press buttons, take a screenshot, then turn the plugin off again so the PSP is clean for the next round. Put those steps in a file and run it with `pspdb script`. A person can run it after every build, and so can a CI job or an AI agent.
 
-Before the first run, put your plugin on the PSP once: `pspdb plugins install build/myplugin.prx game`. `pspdb plugins on/off` only switches lines that are already there.
+Before the first run, put your plugin on the PSP once: `pspdb plugins install build/myplugin.prx game` (if it is in `PLUGINS.TXT` at another path already, keep that path in the script instead). `pspdb plugins on/off` only switches lines that are already there.
 
 `test_myplugin.txt`:
 
@@ -350,7 +350,7 @@ This does not help when:
 
 Then hold **R** while powering on for ARK's recovery menu, and switch the plugin off there. The old list is also on the Memory Stick as `PLUGINS.TXT.pspdb-prev`.
 
-If you switch the PSP off within about 20 seconds of the first good boot, the next boot takes the change back although nothing was wrong; make the change again.
+If you switch the PSP off, restart it or start a PS1 game within about 20 seconds of the first good boot, the next boot takes the change back although nothing was wrong; make the change again.
 
 ## Similar projects
 

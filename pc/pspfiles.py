@@ -11,7 +11,7 @@ import struct
 import time
 from pathlib import Path
 
-CMD_COPY, CMD_RENAME, CMD_HASH = 20, 45, 46      # rc_protocol.h
+CMD_COPY, CMD_RENAME, CMD_HASH, CMD_SWAP = 20, 45, 46, 47    # rc_protocol.h
 PATH_MAX = 199                      # bytes; the plugin drops the link on a longer one (cmds.c)
 NOT_FOUND = 0x80010002
 BAD_NAME = re.compile(r'[<>:"/\\|?*\x00-\x1f\ufffd]|[. ]$|^$|^(con|prn|aux|nul|com\d|lpt\d)(\.|$)', re.I)
@@ -22,7 +22,7 @@ class Error(Exception):
 
 
 def supported(p) -> bool:
-    """does the plugin have RENAME and HASH (and the PLUGINS.TXT guard)? An older one answers -1"""
+    """does the plugin have RENAME, HASH and SWAP (and the PLUGINS.TXT guard)? An older one answers -1"""
     if getattr(p, "file_commands", None) is None:
         p.file_commands = p.request(CMD_RENAME)[0] == -2
     return p.file_commands
@@ -100,6 +100,22 @@ def rename(p, old: str, new: str, replace: bool = False) -> None:
         return
     if st < 0:
         raise Error(f"cannot rename {old} to {new.rsplit('/', 1)[1]}: {st & 0xFFFFFFFF:#x}")
+
+
+def swap(p, new: str, path: str, old: str) -> None:
+    """path -> old and new -> path, in one go on the PSP"""
+    names = "\n".join(x for x in (new, path, old) if encoded(x)).encode()
+    try:
+        st, _ = p.request(CMD_SWAP, len(names), extra=names)
+    except Exception:
+        p.close()                       # sent, no answer: it may have been done
+        time.sleep(1)
+        have = listing(p, path.rsplit("/", 1)[0])
+        if find(have, new.rsplit("/", 1)[1]) or not find(have, path.rsplit("/", 1)[1]):
+            raise
+        return
+    if st < 0:
+        raise Error(f"cannot put {path} in place: {st & 0xFFFFFFFF:#x}")
 
 
 def put_whole(p, data: bytes, path: str) -> None:

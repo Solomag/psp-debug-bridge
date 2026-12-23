@@ -6,7 +6,7 @@
 /* RENAME: a = old path length, b = new path length, both follow; c = 1: the new name may exist
  * and is replaced (removed only once the old one is known to be there, both steps on the PSP, so
  * a dropped link cannot come between them). Same folder only: the system does not move files.
- * a = b = 0: only asks whether the plugin has RENAME, HASH and the PLUGINS.TXT guard (-2 = yes) */
+ * a = b = 0: only asks whether the plugin has RENAME, HASH, SWAP and the PLUGINS.TXT guard (-2 = yes) */
 static int cmd_rename(const rc_req *q)
 {
     char src[CMD_PATH_MAX], dst[CMD_PATH_MAX];
@@ -32,6 +32,33 @@ static int cmd_rename(const rc_req *q)
         r = sceIoRename(src, dst);
     }
     cmd_log("rename %s -> %s: %08X", src, dst, r);
+    return send_resp(r < 0 ? r : 0, 0);
+}
+
+/* SWAP: a = length of "NEW\nNAME\nOLD", which follows: NAME gets the name OLD, NEW the name NAME.
+ * Both renames in one command: a link lost on the way cannot leave the folder without its name */
+static int cmd_swap(const rc_req *q)
+{
+    char t[3 * CMD_PATH_MAX], *p[3] = { t, 0, 0 };
+    int i, n = 1;
+    if (recv_path(q, t, sizeof(t)) < 0) return -1;
+    for (i = 0; t[i]; i++)
+        if (t[i] == '\n') {
+            t[i] = 0;
+            if (n == 3) return send_resp(-1, 0);
+            p[n++] = t + i + 1;
+        }
+    if (n != 3) return send_resp(-1, 0);
+    for (i = 0; i < 3; i++) if (flash_path(p[i])) return send_resp(RC_ERR_PROTECTED, 0);
+    SceIoStat st;
+    memset(&st, 0, sizeof(st));
+    int r = sceIoGetstat(p[0], &st);
+    if (r >= 0) r = sceIoRename(p[1], p[2]);
+    if (r >= 0) {
+        r = sceIoRename(p[0], p[1]);
+        if (r < 0) sceIoRename(p[2], p[1]);
+    }
+    cmd_log("swap %s: %08X", p[1], r);
     return send_resp(r < 0 ? r : 0, 0);
 }
 

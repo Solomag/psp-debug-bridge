@@ -16,7 +16,7 @@
 static struct { char name[100]; char data[4096]; int size, used; } fs[NFILES];
 static struct { int file, pos, open; } fd[8];
 static jmp_buf power;
-static int writes, cut_at, xmb_ok, api, resets, threads, failing;
+static int writes, cut_at, xmb_ok, api, resets, threads, failing, away;
 static int (*thread)(SceSize, void *);
 volatile int g_storage;
 
@@ -70,7 +70,7 @@ int sceIoWrite(int f, const void *b, int n)
 }
 int sceIoClose(int f) { fd[f].open = 0; return 0; }
 int sceIoLseek32(int f, int o, int w) { (void)w; return fd[f].pos = o; }
-int sceIoRemove(const char *n) { int i = look(n); if (i < 0) return -1; tick(); fs[i].used = 0; return 0; }
+int sceIoRemove(const char *n) { int i = look(n); if (away) { away--; return -5; } if (i < 0) return 0x80010002; tick(); fs[i].used = 0; return 0; }
 int sceIoRename(const char *a, const char *b)
 {
     int i = look(a), j = look(b);
@@ -136,7 +136,7 @@ static int boot(void)
 static void start(const char *list)
 {
     memset(fs, 0, sizeof(fs));
-    writes = resets = threads = failing = 0;
+    writes = resets = threads = failing = away = 0;
     g_storage = 0;
     api = 0x210;                                /* the XMB */
     put(LIST, list);
@@ -189,11 +189,26 @@ int main(void)
     failing = 0;
     CHECK(boot() == -2 && is(LIST, "OLD"));
 
-    /* a game starts before the XMB was timed: it came up */
+    /* a game before the XMB was checked: checked at the next XMB */
     start("NEW");
     CHECK(sceIoRename(ARMED, TRYING) == 0);
     api = 0x120;
-    CHECK(boot() == 1 && is(TRYING, 0) && is(LIST, "NEW") && !resets);
+    CHECK(boot() == 1 && is(TRYING, 0) && is(ARMED, "OLD") && is(LIST, "NEW") && !resets);
+    api = 0x210;
+    CHECK(boot() == 1 && is(TRYING, 0) && is(ARMED, 0) && is(LIST, "NEW") && !resets);
+
+    /* hangs; then a boot without plugins (START) and a game: not taken for a good list */
+    start("NEW hangs");
+    CHECK(boot() == 0 && is(TRYING, "OLD"));
+    api = 0x120;
+    guard_boot();
+    api = 0x210;
+    CHECK(boot() == 0 && boot() == -2 && is(LIST, "OLD"));
+
+    /* the stick is away when the XMB is found working: tried until it is back */
+    start("NEW");
+    away = 3;
+    CHECK(boot() == 1 && is(TRYING, 0) && !away);
 
     /* nothing armed: nothing touched */
     start("NEW");
@@ -235,6 +250,18 @@ int main(void)
     CHECK(status < 0 && is("ms0:/g", "one"));       /* no source: the target stays */
     rx = "ms0:/gms0:/G"; cmd_rename(&r);
     CHECK(status == 0 && is("ms0:/g", "one"));      /* the same file, another case */
+
+    /* SWAP */
+    const char *names = "ms0:/n\nms0:/g\nms0:/o";
+    rc_req w = { 0, 47, 20, 0, 0 };
+    put("ms0:/n", "new");
+    rx = names; cmd_swap(&w);
+    CHECK(status == 0 && is("ms0:/g", "new") && is("ms0:/o", "one") && is("ms0:/n", 0));
+    rx = names; cmd_swap(&w);
+    CHECK(status < 0 && is("ms0:/g", "new") && is("ms0:/o", "one"));     /* nothing new: nothing moves */
+    w.a = 13;
+    rx = names; cmd_swap(&w);
+    CHECK(status < 0 && is("ms0:/g", "new"));
 
     printf("%d checks, %d failed\n", checks, bad);
     return bad != 0;

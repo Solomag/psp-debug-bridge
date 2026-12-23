@@ -161,10 +161,12 @@ def keep(data: bytes) -> str:
     return stamp
 
 
-def apply(p, old: str, new: str, changed_file: str = "", upload: Callable[[], None] | None = None) -> bool:
+def apply(p, old: str, new: str, changed_file: str = "", upload: Callable[[], None] | None = None,
+          back_again: bool = False) -> bool:
     """copies, the way back, then the new list. -> does the plugin watch the next boot?
-    changed_file: the .prx that upload() replaces; the list to go back to has it off, because
-    the file it knew is gone"""
+    changed_file: the .prx that upload() writes; the list to go back to has it off, because
+    the file it knew, if any, was another one
+    back_again: a rollback; cut short, it must find its list again, so PREV is written last"""
     guard = pspfiles.supported(p)
     names = pspfiles.listing(p, FOLDER)
     has = lambda path: pspfiles.find(names, path.rsplit("/", 1)[1]) is not None
@@ -177,12 +179,14 @@ def apply(p, old: str, new: str, changed_file: str = "", upload: Callable[[], No
         names = pspfiles.listing(p, FOLDER)
     else:
         raise Error("the PSP is still checking the change before this one (it needs the XMB running for about "
-                    "20 s after the reboot); try again, or `pspdb plugins confirm`")
+                    "20 s after the reboot). If the XMB hangs: `pspdb plugins rollback`; if it works and this "
+                    "message stays: `pspdb plugins confirm`")
     kept = ""
     if old:                                 # else there is no list: nothing to keep or go back to
         kept = f"the old list: {HISTORY / (keep(encode(old)) + '.txt')}"
         before = switch(old, lambda x: same_file(x.path, changed_file), False)[0] if changed_file else old
-        pspfiles.put_whole(p, encode(before), PREV)
+        if not back_again:
+            pspfiles.put_whole(p, encode(before), PREV)
     if guard and old:
         # an unproven change already: the list to go back to is still the one from before it
         base = decode(p.get_file(ARMED)) if has(ARMED) else old
@@ -199,6 +203,8 @@ def apply(p, old: str, new: str, changed_file: str = "", upload: Callable[[], No
         except Exception as e:
             raise Error(f"{e}\nPLUGINS.TXT may not have been written: check `pspdb plugins`, or put the old one "
                         f"back with `pspdb plugins rollback`. {kept}")
+        if kept and back_again:
+            pspfiles.put_whole(p, encode(old), PREV)
         if kept:
             print(f"{kept} (on the PSP: {PREV.rsplit('/', 1)[1]})")
     return guard
@@ -293,6 +299,11 @@ def install_cmd(p, text: str, src: str, where: str) -> None:
             raise Error(f"ARK cannot use this path: {f} (plain letters and digits, 120 characters at most)")
     if not target.lower().endswith(".prx"):
         raise Error("install: only .prx files")
+    base = target.rsplit("/", 1)[1].lower()
+    for _i, x in lines(text):
+        if full(x.path).rsplit("/", 1)[-1].lower() == base and not same_file(x.path, target):
+            raise Error(f"{base} is in the list already, at {x.path}: two copies would load. "
+                        f"First `pspdb plugins remove {x.path}`, then install it")
     if target.lower().endswith(OURS):
         raise Error("pspdb itself is installed by its setup program (README, Install)")
 
@@ -325,7 +336,7 @@ def install_cmd(p, text: str, src: str, where: str) -> None:
             pspfiles.put_whole(p, data, f)
             print(f"{f} ({len(data)} bytes)")
 
-    guard = apply(p, text, new, target if replaced else "", upload)
+    guard = apply(p, text, new, target if target in send else "", upload)
     for _i, x in lines(new):
         if same_file(x.path, target):
             print(f"{x.where}, {x.path}, {x.state}")
@@ -370,8 +381,9 @@ def rollback_cmd(p, text: str, ref: str) -> None:
         print("the PSP has that list already, nothing to do")
         return
     if pspfiles.find(names, TRYING.rsplit("/", 1)[1]):
-        p.delete(TRYING)                    # the PSP runs: the change on trial is judged by hand
-    guard = apply(p, text, new)
+        # the change on trial is judged by hand; the list that did boot stays the one to go back to
+        pspfiles.rename(p, TRYING, ARMED, replace=True)
+    guard = apply(p, text, new, back_again=True)
     for _i, x in lines(new):
         print(f"{x.state:>4}  {x.where:<9} {x.path}")
     report(text, new, guard)

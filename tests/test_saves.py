@@ -199,6 +199,23 @@ class SavesTest(unittest.TestCase):
                             self.assertIn(now, [self.content(v) for v in self.versions()])
         self.assertEqual(ends, {True, False})
 
+    def test_repair_after_a_power_loss_between_the_renames(self):
+        c = self.two_versions()
+        old, new = (f"{S}/{x}{NAME}" for x in (pspsaves.OLD, pspsaves.NEW))
+        c.rename(f"{S}/{NAME}", old, False)
+        c.put(f"{new}/PARAM.SFO", V1["PARAM.SFO"])
+        again = Card(dict(c.under("ms0:")))
+        again.items = dict(c.items)
+        self.assertIn("is back", self.saves(FakePsp(c), "repair"))
+        self.assertEqual((c.under(f"{S}/{NAME}"), sorted(c.names(S))), (V2, ["ARK_01234", NAME]))
+        # and the game was started in between, and made a new save
+        again.put(f"{S}/{NAME}/DATA.BIN", b"fresh")
+        out = self.saves(FakePsp(again), "repair")
+        self.assertIn(f"version {self.versions()[-1].stamp}", out)
+        self.assertIn("made after that", out)
+        self.assertEqual(self.content(self.versions()[-1]), V2)
+        self.assertEqual(again.under(f"{S}/{NAME}"), {"DATA.BIN": b"fresh"})
+
     def test_restore_refuses(self):
         c = self.two_versions()
         before = dict(c.items)

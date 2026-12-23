@@ -171,6 +171,11 @@ class FakePsp(pspdb.Psp):
             if not a and not b:
                 return -2, b"", False
             return card.rename(path, rest[a:a + b].decode(), c == 1), b"", False
+        if cmd == 47 and not self.old:
+            new, name, old = path.split("\n")
+            if card.key(new) is None:
+                return NOT_FOUND, b"", False
+            return card.rename(name, old, False) or card.rename(new, name, False), b"", False
         if cmd == 46 and not self.old:
             d = card.get(path)
             return (NOT_FOUND, b"", False) if d is None else (len(d), hashlib.sha1(d).digest(), False)

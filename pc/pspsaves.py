@@ -217,9 +217,11 @@ def repair(p, store: Path) -> int:
         save = name[len(OLD):]
         if name.startswith(OLD) and pspfiles.safe_name(save):
             if pspfiles.find(names, save):
-                backup(p, store, save, "left by an interrupted restore", folder=name)   # normally has it
+                v = backup(p, store, save, "left by an interrupted restore", folder=name)[0]    # normally has it
+                other = pspfiles.find(names, NEW + save)        # then the restored one never got its name
                 drop_old(p, save)
-                print(f"{save}: an earlier restore was cut short after the save was in place; cleaned up")
+                print(f"{save}: an earlier restore was cut short; cleaned up. The save from before it is version "
+                      f"{v.stamp} on this PC" + (", and the one on the PSP was made after that" if other else ""))
             else:
                 pspfiles.rename(p, f"{SAVEDATA}/{name}", f"{SAVEDATA}/{save}")
                 print(f"{save}: an earlier restore was cut short; the save from before it is back")
@@ -272,8 +274,9 @@ def restore(p, store: Path, save: str, ref: str, ark: bool) -> None:
         raise
     try:
         if now:
-            pspfiles.rename(p, target, old)
-        pspfiles.rename(p, new, target)
+            pspfiles.swap(p, new, target, old)
+        else:
+            pspfiles.rename(p, new, target)
         got, dirs = snapshot(p, target)
         if (got, sorted(dirs)) != want:
             raise Error(f"{save}: reads back differently after the restore")

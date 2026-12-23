@@ -12,6 +12,8 @@
  * Not covered: a plugin that hangs before ours in the list, pspdb itself off or
  * broken, a hang after the XMB was seen working, ARK's own list in its folder
  * or on ef0:. The state is the file's name, so each step is one rename.
+ * A game started before the XMB was judged proves nothing (START at power-on boots
+ * without plugins): the check starts over with the next XMB.
  */
 #include <pspkernel.h>
 #include <pspinit.h>
@@ -27,6 +29,7 @@
 #define FAILED  LIST ".pspdb-failed"     /* the list that did not boot, for the PC to report */
 #define NEWLIST LIST ".pspdb-new"
 
+#define NO_FILE ((int)0x80010002)
 #define SETTLE_US (15 * 1000 * 1000)     /* from the XMB's module to the first look at its frames */
 
 static int exists(const char *path)
@@ -94,7 +97,13 @@ static int guard_thread(SceSize args, void *argp)
         if (i == 0) log_msg("guard: no frames from the XMB yet (%d)", v[0]);
         sceKernelDelayThread(1000 * 1000);
     }
-    log_msg("guard: the XMB works, the new PLUGINS.TXT stays: %X", sceIoRemove(TRYING));
+    /* until it is gone: the stick may be the PC's for a while ("USB Connection") */
+    for (i = 0; ; i++) {
+        int r = sceIoRemove(TRYING);
+        if (i == 0 || r >= 0) log_msg("guard: the XMB works, the new PLUGINS.TXT stays: %X", r);
+        if (r >= 0 || r == NO_FILE) break;
+        sceKernelDelayThread(1000 * 1000);
+    }
     return sceKernelExitDeleteThread(0);
 }
 
@@ -103,8 +112,10 @@ void guard_boot(void)
 {
     int r;
     if (sceKernelInitApitype() < 0x200) {
-        /* a game or homebrew runs: the XMB (or ARK's launcher in its place) came up to start it */
-        if (exists(TRYING)) log_msg("guard: a program started, the new PLUGINS.TXT stays: %X", sceIoRemove(TRYING));
+        if (exists(TRYING)) {
+            sceIoRemove(ARMED);
+            log_msg("guard: a program started before the XMB was checked, checked next time: %X", sceIoRename(TRYING, ARMED));
+        }
         return;
     }
     if (exists(TRYING)) {

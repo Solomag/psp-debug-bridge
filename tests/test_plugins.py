@@ -274,6 +274,15 @@ class PluginsTest(unittest.TestCase):
         self.assertIn("clock.prx is not on the PSP", out)
         self.assertNotIn("pspdb.prx is not on the PSP", out)
 
+    def test_rollback_does_not_need_that_warning(self):
+        text = TEXT + b"game, clock.prx/x.prx, on\r\n"           # looking for it is an error
+        p = FakePsp(card(text))
+        self.plugins(p, "on", "cheat")
+        self.plugins(p, "rollback")
+        self.assertEqual(p.card.get(pl.LIST), text)
+        odd = b"vsh, ms0:/SEPLUGINS//clock.prx, on\nvsh, \xcf.prx, on\ngame,,on\n"
+        self.assertEqual(pl.gone(p, pl.decode(odd)), [])
+
     def test_rollback(self):
         c = card()
         self.plugins(FakePsp(c), "off", "clock")

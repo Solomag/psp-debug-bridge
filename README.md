@@ -347,7 +347,7 @@ This does not help when:
 - the XMB hangs later than those 20 seconds, or only in one of its menus;
 - a game hangs because of a `game` plugin: the XMB still boots, so use `pspdb plugins rollback`;
 - the plugin is in another list (ARK's own folder, or `ef0:` on a PSP Go);
-- the power goes off in the very moment the list is being replaced: then there may be no `PLUGINS.TXT` and no plugin starts, pspdb included. Put the Memory Stick into a card reader and rename `PLUGINS.TXT.pspdb-prev` to `PLUGINS.TXT`.
+- the power goes off in the very moment the list is being replaced: then there may be no `PLUGINS.TXT` and no plugin starts, pspdb included. Put the Memory Stick into a card reader and rename `PLUGINS.TXT.pspdb-trying` to `PLUGINS.TXT`; if there is no such file, `PLUGINS.TXT.pspdb-prev`.
 
 Then hold **R** while powering on for ARK's recovery menu, and switch the plugin off there. The old list is also on the Memory Stick as `PLUGINS.TXT.pspdb-prev`.
 

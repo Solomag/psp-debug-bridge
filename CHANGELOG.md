@@ -3,6 +3,8 @@
 Full release notes are on the [Releases](../../releases) page. Updating: copy `SEPLUGINS/pspdb/` over the old one and reboot the PSP; take `pc/` from the same release.
 
 ## Not released yet
+- `pspdb saves`: game saves copied to the PC with their history, compared and put back. Only changed files are sent (the PSP computes the SHA-1), and an interrupted copy or restore never counts as a whole one. New files `pc/pspsaves.py`, `pc/pspfiles.py`.
+- `pspdb plugins install / remove / history / rollback / confirm`, besides the list and on/off. If the XMB does not come up after a change, the next boot puts the old `PLUGINS.TXT` back; what this does not catch is in the README. New file `pc/pspplugins.py`. Update both the plugin and `pc/`.
 - Memory scanner: `freeze` is now held by the plugin (every frame, 16 addresses, the PC stays free; `freeze off`), `float` values, `scan undo`, `scan list` shows current values, `cheat --db` adds the code to a CWCheat database. Tried in Patapon 2 on a PSP-3000; a scan file made by 2.9.0 has to be started again. Update both the plugin and `pc/`.
 
 ## 2.9.0

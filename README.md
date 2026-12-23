@@ -35,7 +35,8 @@ Version history: [CHANGELOG.md](CHANGELOG.md).
 | — | `pspdb usb storage` / `pspdb usb back` (Memory Stick as a USB drive on the PC, and back) |
 | — | `pspdb load x.prx [stop]` (load or unload a module without a reboot) |
 | — | `pspdb screen off/on` (backlight off with the links kept up; the PSP has no wake-on-LAN) |
-| — | `pspdb plugins / settings` (switch ARK plugins and settings on or off) |
+| `adb backup / restore` | `pspdb saves` (game saves with their history; see [Save backups](#save-backups)) |
+| — | `pspdb plugins` (install, switch and remove ARK plugins, with a way back; see [Plugin manager](#plugin-manager)), `pspdb settings` (ARK settings) |
 | — | `pspdb fps` (frame rate of the game or the XMB) |
 | — | `pspdb script file.txt` (run pspdb commands from a file, stop at the first error) |
 
@@ -82,7 +83,7 @@ The other way round works too. If the plugin brought its own Wi-Fi up first and 
 5. Restart the PSP. The plugin answers after about 20 seconds.
 6. For USB, see [USB setup](#usb-setup).
 
-**If the PSP does not boot,** hold R while powering on to open ARK's recovery menu, then turn the plugin off there.
+**If the PSP does not boot,** hold R while powering on to open ARK's recovery menu, then turn the plugin off there. After a change made with `pspdb plugins`, first just switch the PSP off and on again: see [Plugin manager](#plugin-manager).
 
 The plugin writes its log to `ms0:/SEPLUGINS/pspdb/pspdb.log`. The lines are marked `[k]` for the kernel part and `[n]` for the network part.
 
@@ -167,13 +168,13 @@ The PC tool always uses TCP 5560 and UDP 5561, so leave `port` at 5560.
 
 Each round of testing your own plugin is the same steps: copy the new build, turn it on, reboot, start a game, wait, press buttons, take a screenshot, then turn the plugin off again so the PSP is clean for the next round. Put those steps in a file and run it with `pspdb script`. A person can run it after every build, and so can a CI job or an AI agent.
 
-Before the first run, add a line for your plugin to `PLUGINS.TXT` once (for example `game, ms0:/SEPLUGINS/myplugin.prx, off`). `pspdb plugins on/off` only switches lines that are already there.
+Before the first run, put your plugin on the PSP once: `pspdb plugins install build/myplugin.prx game`. `pspdb plugins on/off` only switches lines that are already there.
 
 `test_myplugin.txt`:
 
 ```
 # new build, switched on
-put build/myplugin.prx ms0:/SEPLUGINS/myplugin.prx
+put build/myplugin.prx ms0:/SEPLUGINS/myplugin/myplugin.prx
 plugins on myplugin
 reboot
 wait 120
@@ -226,6 +227,8 @@ You need [PSPDEV](https://pspdev.github.io); built with release v20261203, whose
 PSPDEV=/path/to/pspdev ./build.sh          # -> dist/SEPLUGINS/pspdb/
 PSPDEV=/path/to/pspdev ./build.sh clean    # run this after changing a header
 tools/package.sh                           # -> dist/pspdb-<version>.zip
+python -m unittest discover tests          # tests of the PC tool, no PSP needed
+sh tests/host/run.sh                       # the plugin's PLUGINS.TXT guard, run on the PC (gcc)
 ```
 
 GitHub Actions (`.github/workflows/build.yml`) builds the same way in the `pspdev/pspdev:v20261203` image and keeps the zip as the run's artifact.
@@ -302,6 +305,52 @@ pspdb cheat 09A1B2C4 999 32 health --db ms0:/SEPLUGINS/TempAR/CHEAT.DB   # add i
 If the number is not shown on screen, start with `pspdb scan new 16` and narrow with `changed`, `same`, `up`, `down`. Integers are unsigned (`-1` is taken as two's complement). If a number is not found as an integer, try `float`: there `100` matches 99.5 to 100.5 and `3.5` matches 3.45 to 3.55. The state is kept in `pspdb-scan.bin` in the current folder. The first step reads the whole user memory (24 MB, or more with high memory): a few seconds over USB, but minutes over Wi-Fi (about 0.3 MB/s: 40 MB took 2 min 20 s on a PSP-3000, 5 s over USB); once few addresses are left only their pages are read. The game keeps running while it is read.
 
 Frozen values (16 at most) are held by the plugin itself, so the PC can do other things or be unplugged; they are gone when the game ends. `cheat --db` needs the game running (the code goes under its ID) and keeps the database as it was in `NAME.bak` next to it, the first time.
+
+## Save backups
+
+`pspdb saves` copies the save folders (`ms0:/PSP/SAVEDATA`) to the PC and keeps every version.
+
+```
+pspdb saves                          # the saves on the PSP, with the game's name
+pspdb saves backup                   # copy all of them (or: backup ULUS10000DATA00 "NPJH*")
+pspdb saves history ULUS10000DATA00  # its versions on the PC
+pspdb saves diff ULUS10000DATA00     # what changed since the last version (or: diff NAME 1 3)
+pspdb saves restore ULUS10000DATA00 2   # put version 2 back (or `last`, or its date)
+```
+
+- The PSP reports a SHA-1 of each file, so only changed files are sent; a save that has not changed gets no new version.
+- The versions are ordinary folders in `saves/` next to `pc/` (another place: the `PSPDB_SAVES` variable). With several PSPs, give each its own folder.
+- A copy that was cut short is never listed as a version. Each version has the checksums of its files, and a damaged one is refused.
+- `restore` works in the XMB only. It first copies the save as it is now, sends the version under another name, compares it, and only then swaps the two folders. If the link drops on the way, `pspdb saves repair` (or the next `restore`) brings the save back.
+- ARK keeps itself and its settings in `SAVEDATA/ARK_01234`. It is copied with the rest, but restored only with the word `ark` at the end.
+- Saves are copied as they are, encrypted ones too. Whether a save works on another PSP or in PPSSPP depends on the game; pspdb does not convert anything.
+
+## Plugin manager
+
+```
+pspdb plugins                              # the list
+pspdb plugins install myplugin.prx game    # copy to ms0:/SEPLUGINS/myplugin/ and switch on
+pspdb plugins on myplugin                  # or off
+pspdb plugins remove myplugin files        # take its lines out; `files`: delete the .prx too
+pspdb plugins rollback                     # the list from before the last change (or: rollback 3, from history)
+pspdb plugins history                      # every list pspdb replaced, kept in plugins-history/ on the PC
+```
+
+The last word of `install` says where the plugin loads: `vsh` (the XMB), `umd` and `game` (games), `homebrew`, `pops` (PS1), `always`, or a game ID; several with commas. `install` also takes a folder with one `.prx`; other files that are already on the PSP (settings) are left alone. A `.prx` that is replaced or deleted is kept on the PC in `plugins-history/files/`.
+
+**If the PSP does not boot after a change,** switch it off and on again. pspdb leaves the old list next to the new one. On the first boot it waits for the XMB to run for about 20 seconds; if that never happened, the second boot puts the old list back and restarts the PSP. After that `pspdb plugins` says that the change was taken back.
+
+This does not help when:
+
+- the plugin hangs before pspdb has started: ARK starts plugins in the order of their lines, so keep pspdb's `vsh` line above the others (`install` adds new lines at the end, and pspdb warns when a plugin comes before it);
+- pspdb itself is switched off, damaged or too old;
+- the XMB hangs later than those 20 seconds, or only in one of its menus;
+- a game hangs because of a `game` plugin: the XMB still boots, so use `pspdb plugins rollback`;
+- the plugin is in another list (ARK's own folder, or `ef0:` on a PSP Go).
+
+Then hold **R** while powering on for ARK's recovery menu, and switch the plugin off there. The old list is also on the Memory Stick as `PLUGINS.TXT.pspdb-prev`.
+
+If you switch the PSP off within about 20 seconds of the first good boot, the next boot takes the change back although nothing was wrong; make the change again.
 
 ## Similar projects
 

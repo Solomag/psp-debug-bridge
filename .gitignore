@@ -19,6 +19,11 @@ tools/netcycle/*.o
 tools/netcycle/*.elf
 tools/netcycle/*.SFO
 tools/netcycle/EBOOT.PBP
+tools/proftest/*.o
+tools/proftest/*.elf
+tools/proftest/*.prx
+tools/proftest/*.SFO
+tools/proftest/EBOOT.PBP
 # personal, never in git: project notes, scratch tools, donors, backups
 STATE.md
 local/
@@ -31,3 +36,4 @@ test-out/
 pspdb-scan.bin*
 saves/
 plugins-history/
+pspdb-profile.speedscope.json

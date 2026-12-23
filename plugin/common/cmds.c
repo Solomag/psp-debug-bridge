@@ -409,6 +409,8 @@ static int cmd_trace(const rc_req *q)
     return ok ? 0 : -1;
 }
 
+#include "cmd_prof.h"
+
 static int cmd_load(const rc_req *q)
 {
     char path[CMD_PATH_MAX];
@@ -533,6 +535,7 @@ static int cmd_dispatch(const rc_req *q)
     case RC_CMD_POKE:    r = send_resp(rcPoke(q->a, q->b, (int)q->c), 0); break;
     case RC_CMD_TRACE:   r = cmd_trace(q); break;
     case RC_CMD_FREEZE:  r = cmd_freeze(q); break;
+    case RC_CMD_PROF:    r = cmd_prof(q); break;
     case RC_CMD_RENAME:  r = cmd_rename(q); break;
     case RC_CMD_HASH:    r = cmd_hash(q); break;
     case RC_CMD_SWAP:    r = cmd_swap(q); break;

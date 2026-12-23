@@ -55,6 +55,7 @@ enum {
     RC_CMD_POKE    = 25, /* a = address, b = value, c = width 1|2|4: write user memory; status = result */
     RC_CMD_FREEZE  = 26, /* a = address, b = value, c = RC_FREEZE_* << 8 | width.
                           * LIST: status = count, then count rc_freeze */
+    RC_CMD_PROF    = 40, /* a = RC_PROF_*; see below */
     RC_CMD_RENAME  = 45, /* a, b = old and new path length, both follow; c = 1: replace; a = b = 0: -2 */
     RC_CMD_HASH    = 46, /* a = path length, path follows; status = file size, then its SHA-1 (20 bytes) */
     RC_CMD_SWAP    = 47, /* a = length of "NEW\nNAME\nOLD": NAME becomes OLD and NEW becomes NAME */
@@ -146,6 +147,40 @@ typedef struct {
     unsigned int seq;       /* next sequence number */
     unsigned int buffer;    /* where the buffer is */
 } rc_trace_status;
+
+/*
+ * PROF: a sampling profiler. A hardware timer notes where the CPU is, b times a
+ * second, until the buffer (kernel memory) is full or RC_PROF_STOP.
+ *   RC_PROF_STATUS:  payload rc_prof_status
+ *   RC_PROF_START:   b = rate in Hz, c = samples; status = samples there is room for
+ *                    (fewer than c: the rate was lowered to cover the same time), < 0 error
+ *   RC_PROF_STOP:    status = samples taken
+ *   RC_PROF_READ:    b = first sample; chunked rc_prof_sample from there to the last
+ *   RC_PROF_FREE:    stop and give the memory back
+ *   RC_PROF_THREADS: chunked rc_prof_thread, every thread there is now
+ */
+enum { RC_PROF_STATUS = 0, RC_PROF_START, RC_PROF_STOP, RC_PROF_READ, RC_PROF_FREE, RC_PROF_THREADS };
+#define RC_PROF_RATE_MIN    10
+#define RC_PROF_RATE_MAX    10000
+#define RC_PROF_ERR_ARG     (-2)
+#define RC_PROF_ERR_MEMORY  (-3)    /* no kernel memory for the samples */
+#define RC_PROF_ERR_TIMER   (-4)    /* the firmware's timer functions were not found */
+#define RC_PROF_ERR_BUSY    (-5)    /* all hardware timers are taken */
+
+typedef struct {
+    unsigned int pc;        /* the interrupted instruction */
+    unsigned int ra;        /* the thread's $ra then: a caller only if pc's function had not saved it yet */
+    unsigned int thread;    /* the thread's context (see rc_prof_thread), 0: another interrupt was running */
+    unsigned int caller;    /* pc in the kernel for a syscall: where it returns to in user code; else 0 */
+} rc_prof_sample;
+
+typedef struct { unsigned int thread; int uid; char name[32]; } rc_prof_thread;
+
+typedef struct {
+    unsigned int running, count, capacity;
+    unsigned int rate;          /* Hz, as set */
+    unsigned int elapsed_us;    /* from the start to the last sample */
+} rc_prof_status;
 
 /*
  * PUTFILE with c != 0 (the PSPLink channel: what the PC sends must not overflow

@@ -616,6 +616,46 @@ void *malloc(unsigned int n) { (void)n; return NULL; }
 void *calloc(unsigned int a, unsigned int b) { (void)a; (void)b; return NULL; }
 void free(void *p) { (void)p; }
 
+/*
+ * The hooks above only change what a button read returns. A button callback
+ * (TempAR's menu key) is called by the driver itself from what it sampled, so
+ * the same buttons are also given to the driver as emulated kernel buttons.
+ * The driver never drops those by itself: an alarm does, on the deadline.
+ */
+#define EMU_SLOT 3
+static int (*s_emulate)(unsigned char slot, unsigned int user, unsigned int kernel, unsigned int samples);
+static SceUID s_emu_alarm;
+
+static SceUInt emu_release(void *arg)
+{
+    (void)arg;
+    s_emulate(EMU_SLOT, 0, 0, 0);
+    s_emu_alarm = 0;
+    return 0;
+}
+
+static void emulate_buttons(unsigned int buttons, unsigned int ms)
+{
+    if (!s_emulate) {
+        s_emulate = (void *)sctrlHENFindFunction("sceController_Service", "sceCtrl_driver", 0x5130DAE3);
+        if (!s_emulate)
+            return;
+    }
+    unsigned int intr = sceKernelCpuSuspendIntr();
+    if (s_emu_alarm > 0)
+        sceKernelCancelAlarm(s_emu_alarm);
+    s_emu_alarm = 0;
+    if (!buttons || !ms) {
+        s_emulate(EMU_SLOT, 0, 0, 0);
+    } else {
+        s_emulate(EMU_SLOT, 0, buttons, 1);
+        s_emu_alarm = sceKernelSetAlarm(ms * 1000, emu_release, NULL);
+        if (s_emu_alarm <= 0)             /* nothing would ever release them */
+            s_emulate(EMU_SLOT, 0, 0, 0);
+    }
+    sceKernelCpuResumeIntr(intr);
+}
+
 /* Hold buttons for ms milliseconds. analog: lx | ly << 8 | on << 16. */
 int rcInput(unsigned int buttons, unsigned int ms, unsigned int analog)
 {
@@ -633,6 +673,7 @@ int rcInput(unsigned int buttons, unsigned int ms, unsigned int analog)
     r_break |= prev & ~buttons;
     r_deadline = sceKernelGetSystemTimeLow() + ms * 1000;
     r_active = ms > 0;
+    emulate_buttons(buttons, ms);
     scePowerTick(PSP_POWER_TICK_ALL);
     pspSdkSetK1(k1);
     return 0;

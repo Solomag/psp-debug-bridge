@@ -250,6 +250,8 @@ static int cmd_mkdir(const rc_req *q)
     return send_resp(r, 0);
 }
 
+#include "filecmds.c"      /* RENAME, HASH */
+
 static int cmd_run(const rc_req *q)
 {
     char path[CMD_PATH_MAX];
@@ -460,11 +462,11 @@ static int skip_payload(const rc_req *q)
     unsigned int left = 0;
     switch (q->cmd) {
     case RC_CMD_GETFILE: case RC_CMD_DELETE: case RC_CMD_LIST: case RC_CMD_MKDIR:
-    case RC_CMD_RUN: case RC_CMD_LOAD:
+    case RC_CMD_RUN: case RC_CMD_LOAD: case RC_CMD_HASH:
         left = q->a; break;
     case RC_CMD_PUTFILE:            /* acknowledged: the data comes only after the first ack */
         left = q->c ? q->a : q->a + q->b; break;
-    case RC_CMD_COPY:
+    case RC_CMD_COPY: case RC_CMD_RENAME:
         left = q->a + q->b; break;
     }
     while (left) {
@@ -481,7 +483,7 @@ static int uses_ms(unsigned int cmd)
 {
     return cmd == RC_CMD_GETFILE || cmd == RC_CMD_PUTFILE || cmd == RC_CMD_DELETE || cmd == RC_CMD_LIST
         || cmd == RC_CMD_MKDIR || cmd == RC_CMD_RUN || cmd == RC_CMD_LOAD || cmd == RC_CMD_REBOOT
-        || cmd == RC_CMD_COPY;
+        || cmd == RC_CMD_COPY || cmd == RC_CMD_RENAME || cmd == RC_CMD_HASH;
 }
 
 /*
@@ -531,6 +533,8 @@ static int cmd_dispatch(const rc_req *q)
     case RC_CMD_POKE:    r = send_resp(rcPoke(q->a, q->b, (int)q->c), 0); break;
     case RC_CMD_TRACE:   r = cmd_trace(q); break;
     case RC_CMD_FREEZE:  r = cmd_freeze(q); break;
+    case RC_CMD_RENAME:  r = cmd_rename(q); break;
+    case RC_CMD_HASH:    r = cmd_hash(q); break;
     default:             r = send_resp(-1, 0); break;
     }
     if (locked) rcLock(0);

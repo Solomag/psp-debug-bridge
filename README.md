@@ -352,6 +352,8 @@ Then hold **R** while powering on for ARK's recovery menu, and switch the plugin
 
 If you switch the PSP off, restart it or start a PS1 game within about 20 seconds of the first good boot, the next boot takes the change back although nothing was wrong; make the change again.
 
+If ARK is set to start its own launcher instead of the XMB, pspdb never sees the XMB run and cannot tell that a change is good. Once the PSP has started well, run `pspdb plugins confirm`; otherwise a later rollback goes back to the list from before all unconfirmed changes.
+
 ## Similar projects
 
 - [PSPLink](https://github.com/pspdev/psplinkusb) (USB). Version [2.0](https://github.com/173210/psplink) also has a Wi-Fi netshell. It is the classic developer shell: file access, loading prx modules, module and thread lists, reset. It needs a USB cable, or the old 1.5 kernel for its Wi-Fi mode, and has no live view or button input.

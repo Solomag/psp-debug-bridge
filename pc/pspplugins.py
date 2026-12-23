@@ -190,7 +190,12 @@ def apply(p, old: str, new: str, changed_file: str = "", upload: Callable[[], No
     if guard and old:
         # an unproven change already: the list to go back to is still the one from before it
         base = decode(p.get_file(ARMED)) if has(ARMED) else old
-        back = switch(base, lambda x: same_file(x.path, changed_file), False)[0] if changed_file else base
+        unproven = [changed_file] if changed_file else []
+        if has(ARMED) and not back_again:
+            # off, a new build put there, on again: that list has it on, but knew the file from before
+            was = order(old)
+            unproven += [q for q in order(new) if q not in was and not q.endswith(OURS)]
+        back = switch(base, lambda x: any(same_file(x.path, q) for q in unproven), False)[0]
         if not has(ARMED) or back != base:
             pspfiles.put_whole(p, encode(back), ARMED)
         if has(FAILED):

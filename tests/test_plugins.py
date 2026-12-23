@@ -155,6 +155,14 @@ class PluginsTest(unittest.TestCase):
         self.plugins(FakePsp(c), "install", self.prx, "vsh")
         self.assertIn(b"clock2.prx, off", c.get(pl.ARMED))
 
+    def test_new_build_put_between_off_and_on(self):
+        c = card()
+        self.plugins(FakePsp(c), "off", "clock")
+        self.assertEqual(c.get(pl.ARMED), TEXT)
+        self.plugins(FakePsp(c), "on", "clock")
+        self.assertEqual(c.get(pl.ARMED), TEXT.replace(b"prx, 1", b"prx, off"))
+        self.assertEqual(c.get(pl.LIST), TEXT.replace(b"prx, 1", b"prx, on"))
+
     def test_install_elsewhere_than_the_list_says(self):
         old = self.root / "clock.prx"
         old.write_bytes(PRX)

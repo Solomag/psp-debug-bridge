@@ -3,7 +3,7 @@
 Full release notes are on the [Releases](../../releases) page. Updating: copy `SEPLUGINS/pspdb/` over the old one and reboot the PSP; take `pc/` from the same release.
 
 ## Not released yet
-- `pspdb profile [SECONDS]`: a sampling profiler. The hottest functions of the running program (functions and lines with `--elf`, else module + offset), and a file for speedscope. A flat profile; callers only where they are certain. New file `pc/pspprof.py`; update both the plugin and `pc/`.
+- `pspdb profile [SECONDS]`: a sampling profiler. The hottest functions of the running program (functions and lines with `--elf`, else module + offset), and a file for speedscope. A flat profile; callers only where they are certain. Tried in the XMB, a test program and Patapon 2 on a PSP-3000; costs 0.2 % at 1000 samples per second. New file `pc/pspprof.py`; update both the plugin and `pc/`.
 - Memory scanner: `freeze` is now held by the plugin (every frame, 16 addresses, the PC stays free; `freeze off`), `float` values, `scan undo`, `scan list` shows current values, `cheat --db` adds the code to a CWCheat database. Tried in Patapon 2 on a PSP-3000; a scan file made by 2.9.0 has to be started again. Update both the plugin and `pc/`.
 
 ## 2.9.0

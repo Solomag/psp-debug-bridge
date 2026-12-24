@@ -1,15 +1,15 @@
 # Changelog
 
-Full release notes are on the [Releases](../../releases) page. Updating: copy `SEPLUGINS/pspdb/` over the old one and reboot the PSP; take `pc/` from the same release.
+Full release notes are on the [Releases](../../releases) page. Updating: copy `SEPLUGINS/pspdb/` over the old one (keep your own `pspdb.ini`) and reboot the PSP; take `pc/` from the same release.
 
-## Not released yet
+## 2.10.0
 - Fix: with the XMB's own "USB Connection" the plugin kept writing to the Memory Stick (`battery.csv` every minute, the log, file commands over Wi-Fi) while the PC had it as a drive; both writing at once can damage the card's file system. The plugin now stops as it does with `pspdb usb storage`, also with `usb=0`. Update the plugin.
-- `pspdb saves`: game saves copied to the PC with their history, compared and put back. Only changed files are sent (the PSP computes the SHA-1), and an interrupted copy or restore never counts as a whole one. New files `pc/pspsaves.py`, `pc/pspfiles.py`.
+- `pspdb saves`: game saves copied to the PC with their history, compared and put back. Only changed files are sent (the PSP computes the SHA-1), and an interrupted copy or restore never counts as a whole one. New files `pc/pspsaves.py`, `pc/pspfiles.py`; update both the plugin and `pc/`.
 - `pspdb plugins install / remove / history / rollback / confirm`, besides the list and on/off. If the XMB does not come up after a change, the next boot puts the old `PLUGINS.TXT` back and starts no plugins below pspdb; what this does not catch is in the README. New file `pc/pspplugins.py`. Update both the plugin and `pc/`.
 - `pspdb profile [SECONDS]`: a sampling profiler. The hottest functions of the running program (functions and lines with `--elf`, else module + offset), and a file for speedscope. A flat profile; callers only where they are certain. Tried in the XMB, a test program and Patapon 2 on a PSP-3000; costs 0.2 % at 1000 samples per second. New file `pc/pspprof.py`; update both the plugin and `pc/`.
 - Memory scanner: `freeze` is now held by the plugin (every frame, 16 addresses, the PC stays free; `freeze off`), `float` values, `scan undo`, `scan list` shows current values, `cheat --db` adds the code to a CWCheat database. Tried in Patapon 2 on a PSP-3000; a scan file made by 2.9.0 has to be started again. Update both the plugin and `pc/`.
 - Buttons sent from the PC are now also given to the controller driver, so a plugin that waits for its key through a driver callback sees them: `pspdb --ms 100 press home+r` opens TempAR (in its menu use short presses). HOME in a combination is pressed as a button; HOME alone still opens the HOME menu.
-- `pspdb record` / `replay`: the PSP records the buttons and the stick and plays them back frame by frame, from an editable text file.
+- `pspdb record` / `replay`: the PSP records the buttons and the stick and plays them back frame by frame, from an editable text file. New file `pc/pspmacro.py`; update both the plugin and `pc/`.
 
 ## 2.9.0
 - `pspdb scan`: find a value in the game's memory by narrowing down (equal, changed, up, down...), with `poke`, `freeze` and `cheat` (CWCheat code). New file `pc/pspscan.py`; the plugin has a new command that writes user memory, so update both.

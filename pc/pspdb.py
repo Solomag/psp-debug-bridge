@@ -1526,7 +1526,7 @@ VIDEO_MAX_RATE = 30.0       # shots per second: more only loads the PSP
 
 def video(p: "Psp", path: Path, seconds: float, half: bool) -> None:
     """Record the screen to a file, for `seconds` (0: until Ctrl+C)."""
-    import pspvideo
+    pspvideo = sibling("pspvideo")
     screen = Screen(p, half)
     rgb = screen.grab()                                     # fails before any file is made
     t0 = time.monotonic()
@@ -1598,7 +1598,7 @@ def view(p: "Psp", half: bool, frames: int = 0) -> None:
     import queue
     import threading
 
-    import pspvideo
+    pspvideo = sibling("pspvideo")
     try:
         import tkinter as tk
     except ImportError:

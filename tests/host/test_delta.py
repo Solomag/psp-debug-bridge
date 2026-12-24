@@ -35,6 +35,15 @@ class Plugin:
 
     retrying = request
 
+    def shot(self, half: int) -> bytes:
+        """a plain screenshot: the raw rows"""
+        self.proc.stdin.write(struct.pack("<4I", half, 0, 0, self.strips)
+                              + struct.pack(f"<{480 * 272}H", *self.screen))
+        self.proc.stdin.flush()
+        ret, n = struct.unpack("<iI", self.proc.stdout.read(8))
+        assert ret == 0, ret
+        return self.proc.stdout.read(n)
+
     def expected(self, half: bool) -> bytes:
         step = 2 if half else 1
         px = [self.screen[y * 480 + x] for y in range(0, 272, step) for x in range(0, 480, step)]
@@ -58,6 +67,10 @@ def main(exe: str) -> None:
                 assert got == psp.expected(half), f"wrong picture: {what} half={half} strips={strips}"
                 assert psp.tiles == tiles, f"{psp.tiles} tiles, expected {tiles}: {what} half={half} strips={strips}"
 
+            raw = psp.shot(half)
+            w, h = view.w, view.h
+            assert len(raw) == w * h * 2 and pspdb.to_rgb(raw, w, h, 0) == psp.expected(half), \
+                f"wrong screenshot: half={half} strips={strips}"
             check(510, "first shot")
             check(0, "nothing changed")
             psp.paint(0, 0, psp.screen[0] ^ 0x8000)             # top bit: the hash must still see it

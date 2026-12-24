@@ -498,14 +498,15 @@ int rcReadRows(int y, int n, void *dst)
 #define SHOT_W 480
 #define SHOT_H 272
 #define SHOT_STRIP 16
-#define Z_ARENA_SIZE (64 * 1024)
+#define Z_ARENA_SIZE (48 * 1024)     /* deflate with a 4 KB window takes about 40 */
+#define STRIP_BYTES (2 * SHOT_W * SHOT_STRIP * 2)
 #define SHOT_KEEP_FREE (200 * 1024)   /* leave the game this much kernel memory */
 #define TILE 16                       /* source pixels; a tile row is one strip */
 #define TILES_X (SHOT_W / TILE)
 #define TILES_Y (SHOT_H / TILE)
 /* source rows read at once when there is no room for the whole frame: each read
- * waits for a vblank, and the strip buffer holds four half-size bands */
-#define STRIP_ROWS (s_half ? 4 * SHOT_STRIP : SHOT_STRIP)
+ * waits for a vblank; the strip buffer holds two full bands or eight half-size ones */
+#define STRIP_ROWS (s_half ? 8 * SHOT_STRIP : 2 * SHOT_STRIP)
 
 static SceUID s_zblk = -1, s_fblk = -1;
 static unsigned char *s_arena;
@@ -641,11 +642,11 @@ int rcShotBegin(int flags, unsigned int have, unsigned int next)
     shot_free();
     s_half = (flags & RC_SHOT_HALF) != 0;
     s_delta = (flags & RC_SHOT_DELTA) != 0;
-    s_zblk = kalloc("rc_z", Z_ARENA_SIZE + SHOT_W * SHOT_STRIP * 2, &a);
+    s_zblk = kalloc("rc_z", Z_ARENA_SIZE + STRIP_BYTES, &a);
     if (s_zblk < 0) {
         /* PSPLink and the trace buffer can leave the kernel partition without
          * room: borrow user memory until rcShotEnd */
-        s_zblk = sceKernelAllocPartitionMemory(2, "rc_z", PSP_SMEM_High, Z_ARENA_SIZE + SHOT_W * SHOT_STRIP * 2, NULL);
+        s_zblk = sceKernelAllocPartitionMemory(2, "rc_z", PSP_SMEM_High, Z_ARENA_SIZE + STRIP_BYTES, NULL);
         a = s_zblk >= 0 ? sceKernelGetBlockHeadAddr(s_zblk) : NULL;
     }
     if (s_zblk < 0) { ret = s_zblk; goto out; }

@@ -4,7 +4,8 @@ Full release notes are on the [Releases](../../releases) page. Updating: copy `S
 
 ## Unreleased
 - Several `ssid=` lines in `pspdb.ini` (up to 4): the saved networks are tried in order, so the same card works at the router, on a phone's hotspot or on a Linux access point. README: Without a router. Update the plugin.
-- `pspdb view` sends only the parts of the screen that changed (16 x 16 tiles). Update both the plugin and `pc/`; with an older plugin the tool works as before.
+- `pspdb view` is faster: it sends only the parts of the screen that changed (16 x 16 tiles). Half size on a PSP-3000, before and after: XMB over Wi-Fi 8.4 to 12 frames a second (full size 2.6 to 8), over USB 20 to 30 (full 6.6 to 12); Patapon 2 over Wi-Fi 2.8 to 13, over USB 3.5 to 20 (full 2.2 to 2.8 and 3.3 to 6). Update both the plugin and `pc/`; with an older plugin the tool works as before.
+- When a game leaves no room for a whole frame, screenshots are read in bigger bands (fewer waits for the screen refresh), with the same memory.
 - `pspdb video FILE [SECONDS] [full]`: record the screen to a video file through ffmpeg; in `view`, F9 does the same. No sound. New file `pc/pspvideo.py`.
 
 ## 2.10.0

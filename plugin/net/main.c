@@ -25,6 +25,7 @@ PSP_MODULE_INFO("PspdbNet", 0, 2, 0);
 
 /* kernel part (PspdbLib.S stubs) */
 #include "rc_lib.h"
+#include "wifi_profiles.h"
 
 
 static char g_dir[128] = "ms0:/SEPLUGINS/pspdb/";
@@ -52,8 +53,8 @@ static struct {
     int priority;
     int net_priority;
     int pool_kb;
-    char ssid[33];     /* pick the profile with this SSID (or profile name) */
-} cfg = { 0, RC_TCP_PORT, 0x30, 0x30, 64, "" };
+    rc_ssids ssids;    /* try the profiles with these SSIDs (or profile names) */
+} cfg = { 0, RC_TCP_PORT, 0x30, 0x30, 64, { 0 } };
 
 /* ------------------------------------------------------------------ */
 
@@ -96,12 +97,7 @@ static void read_config(void)
         if (line[0] != '#' && eq) {
             *eq = 0;
             int v = atoi(eq + 1);
-            if (!strcmp(line, "ssid")) {
-                char *e = eq + 1;
-                int k = 0;
-                while (e[k] && e[k] != '\r' && k < 32) { cfg.ssid[k] = e[k]; k++; }
-                cfg.ssid[k] = 0;
-            }
+            if (!strcmp(line, "ssid")) rc_ssid_add(&cfg.ssids, eq + 1);
             else if (!strcmp(line, "wifi")) cfg.wifi = v;
             else if (!strcmp(line, "port") && v > 0) cfg.port = v;
             else if (!strcmp(line, "priority") && v > 0) cfg.priority = v;
@@ -688,23 +684,27 @@ static void wait_shared(void)
     }
 }
 
+static int g_attempt;           /* failed connects since the last good one */
+
 static int pick_profile(void)
 {
-    int i, first = 0;
+    static char ssids[RC_PROFILES][33], names[RC_PROFILES][33];
+    int i, saved[RC_PROFILES];
     if (cfg.wifi > 0) return cfg.wifi;
-    for (i = 1; i <= 10; i++) {
-        if (sceUtilityCheckNetParam(i) != 0) continue;
+    for (i = 0; i < RC_PROFILES; i++) {
+        saved[i] = sceUtilityCheckNetParam(i + 1) == 0;
+        ssids[i][0] = names[i][0] = 0;
+        if (!saved[i]) continue;
         netData ssid, name;
         memset(&ssid, 0, sizeof(ssid));
         memset(&name, 0, sizeof(name));
-        sceUtilityGetNetParam(i, PSP_NETPARAM_SSID, &ssid);
-        sceUtilityGetNetParam(i, PSP_NETPARAM_NAME, &name);
-        log_msg("wifi: profile %d \"%s\" ssid \"%s\"", i, name.asString, ssid.asString);
-        if (!first) first = i;
-        if (cfg.ssid[0] && (!strcmp(ssid.asString, cfg.ssid) || !strcmp(name.asString, cfg.ssid)))
-            return i;
+        sceUtilityGetNetParam(i + 1, PSP_NETPARAM_SSID, &ssid);
+        sceUtilityGetNetParam(i + 1, PSP_NETPARAM_NAME, &name);
+        snprintf(ssids[i], sizeof(ssids[i]), "%s", ssid.asString);
+        snprintf(names[i], sizeof(names[i]), "%s", name.asString);
+        if (!g_attempt) log_msg("wifi: profile %d \"%s\" ssid \"%s\"", i + 1, names[i], ssids[i]);
     }
-    return first ? first : 1;
+    return rc_pick_profile(&cfg.ssids, (const char (*)[33])ssids, (const char (*)[33])names, saved, g_attempt / 2);
 }
 
 /* 0 = up, < 0 = failed; on a program's term call it stops at once (no disconnect) */
@@ -752,7 +752,8 @@ static void wifi_ensure(void)
     while (!g_leaving && !(g_hooked ? shared_up() : wifi_up())) {
         while (!sceWlanGetSwitchState())
             if (nap(2000)) return;
-        if (wifi_connect() == 0) return;
+        if (wifi_connect() == 0) { g_attempt = 0; return; }
+        if (!g_leaving) g_attempt++;                /* two tries each, then the next of the list */
         /* the first try right after a homebrew starts often fails: retry soon */
         nap(3000);
     }

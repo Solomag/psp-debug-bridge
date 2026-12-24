@@ -2,6 +2,9 @@
 
 Full release notes are on the [Releases](../../releases) page. Updating: copy `SEPLUGINS/pspdb/` over the old one (keep your own `pspdb.ini`) and reboot the PSP; take `pc/` from the same release.
 
+## Unreleased
+- Several `ssid=` lines in `pspdb.ini` (up to 4): the saved networks are tried in order, so the same card works at the router, on a phone's hotspot or on a Linux access point. README: Without a router. Update the plugin.
+
 ## 2.10.0
 - Fix: with the XMB's own "USB Connection" the plugin kept writing to the Memory Stick (`battery.csv` every minute, the log, file commands over Wi-Fi) while the PC had it as a drive; both writing at once can damage the card's file system. The plugin now stops as it does with `pspdb usb storage`, also with `usb=0`. Update the plugin.
 - `pspdb saves`: game saves copied to the PC with their history, compared and put back. Only changed files are sent (the PSP computes the SHA-1), and an interrupted copy or restore never counts as a whole one. New files `pc/pspsaves.py`, `pc/pspfiles.py`; update both the plugin and `pc/`.

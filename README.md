@@ -149,13 +149,24 @@ python pc/pspdb.py usb back
 
 The link: `--usb` uses only USB, `--wifi` only Wi-Fi; `--psplink` only PSPLink's connection (see With PSPLink); without any of them, USB is used when the PSP is on the cable, then PSPLink's usbhostfs_pc if it runs on this PC, and Wi-Fi otherwise (`--ip` alone means Wi-Fi). The Wi-Fi address comes from `--ip`, then the `PSP_IP` variable, then the last known address, then UDP discovery. On Windows, the firewall often drops the reply to a broadcast, so give the address once with `--ip`. A DHCP reservation for the PSP in your router keeps that address stable.
 
+### Without a router
+
+The PSP can use any access point saved in its Network Settings: a phone's hotspot or a Linux machine running one (hostapd, 2.4 GHz, WPA2-AES with ARK). The computer with `pspdb` has to be on that same network. Name each network on its own line and the card works in all of them:
+
+```
+ssid=HomeRouter
+ssid=PhoneHotspot
+```
+
+The PSP's ad-hoc mode is not an option: its frames are encrypted with per-console keys ([PPSSPP's notes](https://www.ppsspp.org/docs/development/adhoc/on-the-psp/)), so a PC, a Pi or a phone cannot join it. Not tried yet: a phone hotspot, and switching between two saved networks on a PSP.
+
 Settings in `pspdb.ini`:
 
 | Key | Meaning |
 |---|---|
 | `usb` | 1: the plugin is a USB device (the debug link and `pspdb usb storage`); 0: Wi-Fi only |
 | `usb_skips_wifi` | 1: in a game or homebrew, no Wi-Fi when a PC is on USB |
-| `ssid`, `wifi` | which saved Wi-Fi connection to use |
+| `ssid`, `wifi` | which saved Wi-Fi connection to use; up to four `ssid=` lines are tried in order, two tries each (see Without a router) |
 | `games`, `game_delay`, `min_memory_kb`, `partition` | network in games |
 | `homebrew`, `homebrew_delay`, `homebrew_reserve_kb`, `exclude` | network in homebrew |
 | `battery_log` | seconds between lines of `battery.csv`; 0 turns the log off |

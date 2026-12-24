@@ -113,6 +113,7 @@ static int recv_path(const rc_req *q, char *p, int max) { (void)max; memcpy(p, r
 static int flash_path(const char *p) { return !strncmp(p, "flash", 5); }
 static void cmd_log(const char *f, ...) { (void)f; }
 #include "../../plugin/common/filecmds.c"
+#include "../../plugin/common/wifi_profiles.h"
 
 static int bad, checks;
 #define CHECK(x) do { checks++; if (!(x)) { bad++; printf("line %d (power lost at write %d): %s\n", __LINE__, cut_at, #x); } } while (0)
@@ -146,9 +147,38 @@ static void start(const char *list)
     put(ARMED, "OLD");
 }
 
+/* several ssid= lines: each saved one in turn, in the ini's order */
+static void profiles(void)
+{
+    char ssid[RC_PROFILES][33] = { "home", "cafe", "PSP-Pi" }, name[RC_PROFILES][33] = { "a", "b", "phone" };
+    int saved[RC_PROFILES] = { 1, 1, 1 };
+    rc_ssids l = { 0 };
+    CHECK(rc_pick_profile(&l, ssid, name, saved, 0) == 1);          /* none named */
+    rc_ssid_add(&l, "\r");
+    CHECK(l.n == 0);
+    rc_ssid_add(&l, "away\r");
+    CHECK(rc_pick_profile(&l, ssid, name, saved, 3) == 1);          /* named, not saved */
+    rc_ssid_add(&l, "phone");                                      /* by the connection's name */
+    rc_ssid_add(&l, "home\r");
+    rc_ssid_add(&l, "home");
+    CHECK(l.n == 3);
+    CHECK(rc_pick_profile(&l, ssid, name, saved, 0) == 3);
+    CHECK(rc_pick_profile(&l, ssid, name, saved, 1) == 1);
+    CHECK(rc_pick_profile(&l, ssid, name, saved, 2) == 3);
+    rc_ssid_add(&l, "cafe");
+    rc_ssid_add(&l, "one too many");
+    CHECK(l.n == RC_SSIDS);
+    saved[0] = saved[2] = 0;
+    CHECK(rc_pick_profile(&l, ssid, name, saved, 5) == 2);
+    saved[1] = 0;
+    CHECK(rc_pick_profile(&l, ssid, name, saved, 0) == 1);          /* nothing saved at all */
+}
+
 int main(void)
 {
     int i, n, total, none = 0;
+    profiles();
+
     /* a good list: kept after the first boot */
     cut_at = 0;
     start("NEW");

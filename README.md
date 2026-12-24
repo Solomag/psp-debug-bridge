@@ -306,7 +306,7 @@ pspdb video run.mp4 30        # record 30 seconds; without a number, until Ctrl+
 pspdb video run.mp4 30 full
 ```
 
-Both send only the 16 x 16 tiles of the screen that changed since the previous picture: a still screen costs almost nothing, a scene where everything moves costs as much as a screenshot. The PSP keeps a 4 KB table of tile checksums for this, not a second copy of the frame, so it works in games with little free memory. With a plugin older than 2.11, the PC tool falls back to whole frames.
+Both send only the 16 x 16 tiles of the screen that changed since the previous picture: a still screen costs almost nothing, a scene where everything moves costs as much as a screenshot. The PSP keeps a 2 KB table of tile checksums for this, not a second copy of the frame, so it works in games with little free memory. With a plugin older than 2.11, the PC tool falls back to whole frames.
 
 `video` needs [ffmpeg](https://ffmpeg.org) in PATH. The file is always 480 x 272 at 30 frames a second in real time: a picture is repeated until the next one arrives, so how smooth it is depends on the link and on how much of the screen moves. There is no sound. If the PSP is away for a while (a game starting or quitting), the last picture stays and the recording goes on. In `view`, F9 starts and stops a recording to `shots/`.
 

@@ -1549,7 +1549,7 @@ def video(p: "Psp", path: Path, seconds: float, half: bool) -> None:
         while not stop[0] and (not seconds or time.monotonic() - t0 < seconds):
             t = time.monotonic()
             try:
-                rgb = screen.grab()
+                rgb = screen.grab(retry=False)              # this loop is the retry
             except (OSError, PspError, zlib.error, struct.error) as e:
                 # a game starting or quitting takes the plugin away for a while: keep
                 # the last picture and go on when it is back
@@ -1677,7 +1677,7 @@ def view(p: "Psp", half: bool, frames: int = 0) -> None:
                         film.add(fr[0], t)
                         if not rec[0]:
                             end_film()
-                except pspvideo.VideoError as e:
+                except (pspvideo.VideoError, OSError) as e:
                     print(f"error: {e}", file=sys.stderr, flush=True)
                     rec[0] = False
                     end_film()
@@ -1763,7 +1763,7 @@ def view(p: "Psp", half: bool, frames: int = 0) -> None:
     root.after(15, poll)
     root.mainloop()
     stop.set()
-    th.join(timeout=70)     # a recording in progress has to be finished
+    th.join(timeout=70 if rec[0] else 5)     # a recording in progress has to be finished
     print(f"view closed, {shown[0]} frames shown")
 
 

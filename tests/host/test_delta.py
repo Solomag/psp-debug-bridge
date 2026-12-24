@@ -64,6 +64,11 @@ def main(exe: str) -> None:
             psp.paint(2, 0, psp.screen[2] ^ 0x8000)
             psp.paint(478, 270, psp.screen[270 * 480 + 478] ^ 1)
             check(2, "two corners")
+            # in the tile at (16, 0): a pair of top-bit changes that an earlier hash let cancel out
+            step = 2 if half else 1
+            for x, bits in ((1, 0x8000), (3, 0x8001)):
+                psp.paint(16 + x * step, 0, psp.screen[16 + x * step] ^ bits)
+            check(1, "two top bits")
             view.have = 0
             check(510, "the PC lost its picture")
             view.have += 1000

@@ -503,6 +503,9 @@ int rcReadRows(int y, int n, void *dst)
 #define TILE 16                       /* source pixels; a tile row is one strip */
 #define TILES_X (SHOT_W / TILE)
 #define TILES_Y (SHOT_H / TILE)
+/* source rows read at once when there is no room for the whole frame: each read
+ * waits for a vblank, and the strip buffer holds four half-size bands */
+#define STRIP_ROWS (s_half ? 4 * SHOT_STRIP : SHOT_STRIP)
 
 static SceUID s_zblk = -1, s_fblk = -1;
 static unsigned char *s_arena;
@@ -513,7 +516,7 @@ static int s_y, s_done, s_active, s_half, s_eof;
 
 static unsigned int s_hash[TILES_Y][TILES_X];
 static unsigned int s_seq;            /* the delta shot the hashes are of, 0: none */
-static int s_delta, s_key, s_row, s_fmt;
+static int s_delta, s_key, s_row, s_fmt, s_fmt0;
 static unsigned int s_mask, s_mask_out;
 static const unsigned short *s_rowp;
 static unsigned short s_tile[TILE * TILE];
@@ -524,12 +527,13 @@ static unsigned int shot_bytes(int n) { return s_half ? n / 2 * (SHOT_W / 2) * 2
 /* Next strip of the frame into s_strip and the deflate input */
 static int next_strip(void)
 {
-    int r = read_rows(s_y, SHOT_STRIP, s_strip, s_half ? 2 : 1);
+    int n = SHOT_H - s_y < STRIP_ROWS ? SHOT_H - s_y : STRIP_ROWS;
+    int r = read_rows(s_y, n, s_strip, s_half ? 2 : 1);
     if (r < 0)
         return r;
     s_z.next_in = (Bytef *)s_strip;
-    s_z.avail_in = shot_bytes(SHOT_STRIP);
-    s_y += SHOT_STRIP;
+    s_z.avail_in = shot_bytes(n);
+    s_y += n;
     return r;
 }
 
@@ -544,8 +548,8 @@ static unsigned int row_mask(void)
         for (y = 0; y < th; y++) {
             const unsigned int *p = (const unsigned int *)(s_rowp + y * w + t * th);
             for (x = 0; x < th / 2; x++) {
-                h = (h ^ p[x]) * 0x9E3779B1u;
-                h ^= h >> 15;
+                h += p[x] * 0x85EBCA77u;          /* an xxHash32 round */
+                h = (h << 13 | h >> 19) * 0x9E3779B1u;
             }
         }
         if (s_key || h != s_hash[s_row][t]) mask |= 1u << t;
@@ -565,13 +569,19 @@ static int delta_input(void)
         if (s_frame) {
             s_rowp = s_frame + s_row * th * w;
         } else {
+            int bands = STRIP_ROWS / TILE;
             /* the first strip is already there (rcShotBegin) */
-            if (s_row > 0) {
-                int r = read_rows(s_row * TILE, TILE, s_strip, s_half ? 2 : 1);
+            if (s_row > 0 && s_row % bands == 0) {
+                int y = s_row * TILE;
+                int r = read_rows(y, SHOT_H - y < STRIP_ROWS ? SHOT_H - y : STRIP_ROWS,
+                                  s_strip, s_half ? 2 : 1);
                 if (r < 0) return r;
                 s_fmt = r;
+                /* the reply's header has the first strip's format: the PC draws
+                 * these wrong once, so the next shot sends everything */
+                if (r != s_fmt0) s_seq = 0;
             }
-            s_rowp = s_strip;
+            s_rowp = s_strip + (s_row % bands) * th * w;
         }
         s_mask = s_mask_out = row_mask();
         s_z.next_in = (Bytef *)&s_mask_out;
@@ -672,7 +682,7 @@ int rcShotBegin(int flags, unsigned int have, unsigned int next)
         s_eof = 0;
         s_row = 0;
         s_mask = 0;
-        s_fmt = ret;
+        s_fmt = s_fmt0 = ret;
         s_key = !have || have != s_seq;
         s_seq = next;
     }

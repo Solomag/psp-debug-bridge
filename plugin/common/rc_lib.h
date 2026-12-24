@@ -13,7 +13,7 @@ int rcPowerTick(void);
 int rcHome(void);
 int rcExitGame(void);
 int rcStatus(void);            /* hooks | RC_STATUS_* */
-int rcShotBegin(int half);
+int rcShotBegin(int flags, unsigned int have, unsigned int next);   /* RC_SHOT_* */
 int rcShotRead(void *dst, int max);
 int rcShotEnd(void);
 int rcRun(const char *path, int kind);

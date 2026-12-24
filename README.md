@@ -23,6 +23,7 @@ Version history: [CHANGELOG.md](CHANGELOG.md).
 | `adb shell ls / rm / mkdir` | `pspdb ls / rm / mkdir` |
 | `adb exec-out screencap` | `pspdb shot` (XMB, games, HOME menu, save dialogs) |
 | `scrcpy` | `pspdb view` (live picture in a window; keys pressed in the window go to the PSP) |
+| `adb shell screenrecord` | `pspdb video FILE [SECONDS]` (no sound) |
 | `adb shell input` | `pspdb press / hold / stick / home` |
 | `adb shell am start` | `pspdb run` (ISO/CSO or EBOOT.PBP) |
 | `am force-stop` | `pspdb exit` (quit the game to the XMB) |
@@ -295,6 +296,19 @@ With `trace=1` in `pspdb.ini` the hooks go in when ARK loads the plugin, which i
 **Measuring without changing what is measured.** The plugin itself lives in kernel memory, but by default it loads the Wi-Fi modules into the user partition in games (about 300 KB) and holds a reserve there in homebrew. For measurements set `games=0` and `homebrew=0` and use the USB link. Also check ARK's settings: with "force high memory" on (or for a game that asks for more memory), ARK enlarges partition 2 and puts its ISO cache (8 MB on a PSP-2000/3000) into it. Otherwise that cache is in partition 9, in the extra memory of the PSP-2000 and later, and partition 2 is the stock 24 MB at `08800000`. `pspdb mem` shows both.
 
 The trace's hooks are tried at start and logged in `pspdb.log` (`trace: N functions hooked`; a function that starts with a branch is left alone and logged).
+
+## Live view and video
+
+```
+pspdb view                    # live picture, half size (240 x 136, shown twice as large)
+pspdb view full               # 480 x 272, slower
+pspdb video run.mp4 30        # record 30 seconds; without a number, until Ctrl+C
+pspdb video run.mp4 30 full
+```
+
+Both send only the 16 x 16 tiles of the screen that changed since the previous picture: a still screen costs almost nothing, a scene where everything moves costs as much as a screenshot. The PSP keeps a 4 KB table of tile checksums for this, not a second copy of the frame, so it works in games with little free memory. With a plugin older than 2.11, the PC tool falls back to whole frames.
+
+`video` needs [ffmpeg](https://ffmpeg.org) in PATH. The file is always 480 x 272 at 30 frames a second in real time: a picture is repeated until the next one arrives, so how smooth it is depends on the link and on how much of the screen moves. There is no sound. If the PSP is away for a while (a game starting or quitting), the last picture stays and the recording goes on. In `view`, F9 starts and stops a recording to `shots/`.
 
 ## Recording the buttons
 

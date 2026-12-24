@@ -490,19 +490,33 @@ int rcReadRows(int y, int n, void *dst)
  * memory for zlib and a frame copy. rcShotBegin grabs the frame (whole when
  * there is room, else strip by strip from the display), rcShotRead hands out
  * the zlib stream piece by piece, rcShotEnd frees everything.
+ *
+ * Delta shots (live view, video) send only the 16x16 screen tiles that changed
+ * since the previous delta shot: a hash per tile is kept instead of a previous
+ * frame, which a game often has no memory for.
  */
 #define SHOT_W 480
 #define SHOT_H 272
 #define SHOT_STRIP 16
 #define Z_ARENA_SIZE (64 * 1024)
 #define SHOT_KEEP_FREE (200 * 1024)   /* leave the game this much kernel memory */
+#define TILE 16                       /* source pixels; a tile row is one strip */
+#define TILES_X (SHOT_W / TILE)
+#define TILES_Y (SHOT_H / TILE)
 
 static SceUID s_zblk = -1, s_fblk = -1;
 static unsigned char *s_arena;
 static unsigned int s_used;
 static unsigned short *s_frame, *s_strip;
 static z_stream s_z;
-static int s_y, s_done, s_active, s_half;
+static int s_y, s_done, s_active, s_half, s_eof;
+
+static unsigned int s_hash[TILES_Y][TILES_X];
+static unsigned int s_seq;            /* the delta shot the hashes are of, 0: none */
+static int s_delta, s_key, s_row, s_fmt;
+static unsigned int s_mask, s_mask_out;
+static const unsigned short *s_rowp;
+static unsigned short s_tile[TILE * TILE];
 
 /* bytes of n source rows in the shot (half size: n / 2 rows of 240) */
 static unsigned int shot_bytes(int n) { return s_half ? n / 2 * (SHOT_W / 2) * 2 : n * SHOT_W * 2; }
@@ -517,6 +531,62 @@ static int next_strip(void)
     s_z.avail_in = shot_bytes(SHOT_STRIP);
     s_y += SHOT_STRIP;
     return r;
+}
+
+/* The changed tiles of tile row s_row (pixels at s_rowp), and remember them */
+static unsigned int row_mask(void)
+{
+    int w = s_half ? SHOT_W / 2 : SHOT_W, th = s_half ? TILE / 2 : TILE;
+    unsigned int mask = 0;
+    int t, y, x;
+    for (t = 0; t < TILES_X; t++) {
+        unsigned int h = 0x811C9DC5u ^ s_fmt ^ (s_half << 16);
+        for (y = 0; y < th; y++) {
+            const unsigned int *p = (const unsigned int *)(s_rowp + y * w + t * th);
+            for (x = 0; x < th / 2; x++) {
+                h = (h ^ p[x]) * 0x9E3779B1u;
+                h ^= h >> 15;
+            }
+        }
+        if (s_key || h != s_hash[s_row][t]) mask |= 1u << t;
+        s_hash[s_row][t] = h;
+    }
+    return mask;
+}
+
+/*
+ * Next piece of a delta shot as the deflate input: for every tile row a 32-bit
+ * mask of changed tiles, then those tiles left to right.
+ */
+static int delta_input(void)
+{
+    int w = s_half ? SHOT_W / 2 : SHOT_W, th = s_half ? TILE / 2 : TILE;
+    if (s_mask == 0) {
+        if (s_frame) {
+            s_rowp = s_frame + s_row * th * w;
+        } else {
+            /* the first strip is already there (rcShotBegin) */
+            if (s_row > 0) {
+                int r = read_rows(s_row * TILE, TILE, s_strip, s_half ? 2 : 1);
+                if (r < 0) return r;
+                s_fmt = r;
+            }
+            s_rowp = s_strip;
+        }
+        s_mask = s_mask_out = row_mask();
+        s_z.next_in = (Bytef *)&s_mask_out;
+        s_z.avail_in = sizeof(s_mask_out);
+    } else {
+        int t = 0, y;
+        while (!(s_mask >> t & 1)) t++;
+        for (y = 0; y < th; y++)
+            memcpy(s_tile + y * th, s_rowp + y * w + t * th, th * 2);
+        s_mask &= s_mask - 1;
+        s_z.next_in = (Bytef *)s_tile;
+        s_z.avail_in = th * th * 2;
+    }
+    if (s_mask == 0 && ++s_row == TILES_Y) s_eof = 1;
+    return 0;
 }
 
 static voidpf s_zalloc(voidpf o, uInt items, uInt size)
@@ -547,14 +617,20 @@ static SceUID kalloc(const char *name, unsigned int size, void **addr)
     return b;
 }
 
-/* half = 1: 240 x 136 (live view) */
-int rcShotBegin(int half)
+/*
+ * flags: RC_SHOT_HALF 240 x 136 (live view), RC_SHOT_DELTA only the changed tiles.
+ * A delta shot: have = the number of the delta shot the PC's picture is of (0: none),
+ * next = the number of this one. Any other have than the last next sends every tile,
+ * so a lost reply or a second viewer cannot leave stale tiles.
+ */
+int rcShotBegin(int flags, unsigned int have, unsigned int next)
 {
     int k1 = pspSdkSetK1(0);
     int ret;
     void *a;
     shot_free();
-    s_half = half == 1;
+    s_half = (flags & RC_SHOT_HALF) != 0;
+    s_delta = (flags & RC_SHOT_DELTA) != 0;
     s_zblk = kalloc("rc_z", Z_ARENA_SIZE + SHOT_W * SHOT_STRIP * 2, &a);
     if (s_zblk < 0) {
         /* PSPLink and the trace buffer can leave the kernel partition without
@@ -573,11 +649,13 @@ int rcShotBegin(int half)
     }
     memset(&s_z, 0, sizeof(s_z));
     s_y = 0;
+    s_eof = 0;
     if (s_frame) {
         ret = read_rows(0, SHOT_H, s_frame, s_half ? 2 : 1);
         s_z.next_in = (Bytef *)s_frame;
         s_z.avail_in = shot_bytes(SHOT_H);
         s_y = SHOT_H;
+        s_eof = 1;
     } else {
         ret = next_strip();
     }
@@ -588,6 +666,16 @@ int rcShotBegin(int half)
     if (zr != Z_OK) { log_msg("deflateInit2 %d", zr); shot_free(); ret = -100 + zr; goto out; }
     s_active = 1;
     s_done = 0;
+    if (s_delta) {
+        /* delta_input hands out the input itself; strips are read by it */
+        s_z.avail_in = 0;
+        s_eof = 0;
+        s_row = 0;
+        s_mask = 0;
+        s_fmt = ret;
+        s_key = !have || have != s_seq;
+        s_seq = next;
+    }
 out:
     pspSdkSetK1(k1);
     return ret;
@@ -602,8 +690,15 @@ int rcShotRead(void *dst, int max)
     s_z.next_out = dst;
     s_z.avail_out = max;
     while (s_z.avail_out && !s_done) {
-        if (s_z.avail_in == 0 && s_y < SHOT_H && next_strip() < 0) { ret = -2; goto out; }
-        int zr = deflate(&s_z, s_y >= SHOT_H ? Z_FINISH : Z_NO_FLUSH);
+        if (s_z.avail_in == 0 && !s_eof) {
+            if (s_delta) {
+                if (delta_input() < 0) { s_seq = 0; ret = -2; goto out; }
+            } else {
+                if (next_strip() < 0) { ret = -2; goto out; }
+                s_eof = s_y >= SHOT_H;
+            }
+        }
+        int zr = deflate(&s_z, s_eof ? Z_FINISH : Z_NO_FLUSH);
         if (zr == Z_STREAM_END) s_done = 1;
         else if (zr != Z_OK && zr != Z_BUF_ERROR) { ret = -3; goto out; }
     }

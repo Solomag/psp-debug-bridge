@@ -52,7 +52,10 @@ Usage (python -X utf8 pspdb.py ...):
   pspdb load PSP_PATH.prx       load and start a .prx from the Memory Stick (no reboot)
   pspdb load PSP_PATH.prx stop  stop and unload it (only modules loaded with pspdb load)
   pspdb view [full] [N]         live picture in a window (half size frames; full = 480x272, slower);
-                                keys held in the window are held on the PSP; N = quit after N frames
+                                keys held in the window are held on the PSP; N = quit after N frames;
+                                F9 starts/stops recording to shots/ (needs ffmpeg)
+  pspdb video FILE [S] [full]   record the screen to FILE (.mp4; needs ffmpeg) for S seconds or until
+                                Ctrl+C; half size frames unless full. No sound
   pspdb fps [S]                 frame rate on the PSP, measured over S seconds (default 1, max 10)
   pspdb mem [all]               memory partitions and the blocks in them (user and volatile memory;
                                 all: every partition), free gaps between blocks
@@ -110,6 +113,7 @@ import json
 import os
 import re
 import shlex
+import signal
 import socket
 import struct
 import sys
@@ -127,6 +131,7 @@ CMD_PING, CMD_SHOT, CMD_INPUT, CMD_HOME, CMD_EXIT, CMD_GETFILE, CMD_PUTFILE = 1,
 CMD_DELETE, CMD_LIST, CMD_MKDIR, CMD_INFO, CMD_REBOOT, CMD_RUN, CMD_SCREEN = 8, 9, 10, 11, 12, 13, 14
 CMD_PS, CMD_LOAD, CMD_PAD, CMD_FPS, CMD_USB, CMD_COPY, CMD_SYNC = 15, 16, 17, 18, 19, 20, 21
 CMD_MEM, CMD_PEEK, CMD_TRACE, CMD_POKE, CMD_FREEZE, CMD_MACRO = 22, 23, 24, 25, 26, 27
+CMD_DELTA = 28
 MACRO_STATUS, MACRO_RECORD, MACRO_STOP, MACRO_PLAY, MACRO_READ, MACRO_LOAD = 0, 1, 2, 3, 4, 5
 MACRO_IDLE, MACRO_RECORDING, MACRO_PLAYING = 0, 1, 2
 FREEZE_ADD, FREEZE_REMOVE, FREEZE_CLEAR, FREEZE_LIST = 0, 1, 2, 3
@@ -1463,6 +1468,116 @@ def hexdump(data: bytes, base: int) -> list[str]:
     return out
 
 
+class Screen:
+    """The PSP screen as the PC has it. A delta shot brings only the 16 x 16 tiles
+    that changed; a plugin older than 2.11 has no delta shots and sends whole frames."""
+    TILE, COLS, ROWS = 16, 30, 17
+
+    def __init__(self, p: "Psp", half: bool):
+        self.p, self.half = p, half
+        self.w, self.h = (240, 136) if half else (480, 272)
+        self.rgb = bytearray(self.w * self.h * 3)
+        self.delta = True
+        self.have = 0                                       # number of the shot self.rgb holds
+        self.next = int.from_bytes(os.urandom(3), "little")   # another viewer must not share numbers
+
+    def grab(self, retry: bool = True) -> bytes:
+        """the screen now, as w * h * 3 bytes of RGB"""
+        if self.delta:
+            self.next = self.next % 0x7FFFFFFF + 1
+            send = self.p.retrying if retry else self.p.request
+            st, data = send(CMD_DELTA, 1 if self.half else 0, self.have, self.next)
+            if st == -1 and not data:                       # "no such command"
+                self.delta = False
+            elif st < 0:
+                raise PspError(f"screenshot failed on PSP: {st}")
+            else:
+                self.apply(data)
+                self.have = self.next
+                return bytes(self.rgb)
+        return self.p.frame(self.half, retry)[0]
+
+    def apply(self, data: bytes) -> None:
+        w, h, fmt, _ = struct.unpack("<4H", data[:8])
+        if (w, h) != (self.w, self.h):
+            raise PspError(f"unexpected frame size {w}x{h}")
+        raw = zlib.decompress(data[8:])
+        lut = _rgb_lut(fmt).__getitem__
+        t = self.TILE // 2 if self.half else self.TILE      # tile side in frame pixels
+        unpack = struct.Struct(f"<{t}H").unpack_from
+        pos = 0
+        try:
+            for row in range(self.ROWS):
+                (mask,) = struct.unpack_from("<I", raw, pos)
+                pos += 4
+                for col in range(self.COLS):
+                    if not mask >> col & 1:
+                        continue
+                    for y in range(row * t, row * t + t):
+                        i = (y * self.w + col * t) * 3
+                        self.rgb[i:i + t * 3] = b"".join(map(lut, unpack(raw, pos)))
+                        pos += t * 2
+        except struct.error:
+            raise PspError(f"short frame: {len(raw)} bytes")
+
+
+VIDEO_MAX_RATE = 30.0       # shots per second: more only loads the PSP
+
+
+def video(p: "Psp", path: Path, seconds: float, half: bool) -> None:
+    """Record the screen to a file, for `seconds` (0: until Ctrl+C)."""
+    import pspvideo
+    screen = Screen(p, half)
+    rgb = screen.grab()                                     # fails before any file is made
+    t0 = time.monotonic()
+    try:
+        out = pspvideo.Video(path, screen.w, screen.h)
+    except (pspvideo.VideoError, OSError) as e:
+        raise PspError(str(e))
+    stop = [False]
+
+    def on_interrupt(*_: object) -> None:
+        stop[0] = True
+        signal.signal(signal.SIGINT, old)                   # a second Ctrl+C: give up
+
+    old = signal.signal(signal.SIGINT, on_interrupt)
+    print(f"recording to {path}" + (f" for {seconds:g} s" if seconds else " (Ctrl+C to stop)"), flush=True)
+    shots = 1
+    lost = False
+    try:
+        out.add(rgb, t0)
+        while not stop[0] and (not seconds or time.monotonic() - t0 < seconds):
+            t = time.monotonic()
+            try:
+                rgb = screen.grab()
+            except (OSError, PspError, zlib.error, struct.error) as e:
+                # a game starting or quitting takes the plugin away for a while: keep
+                # the last picture and go on when it is back
+                if not lost:
+                    print(f"note: {e}; waiting for the PSP", file=sys.stderr)
+                    lost = True
+                p.close()
+                time.sleep(1)
+                continue
+            lost = False
+            shots += 1
+            out.add(rgb, t)
+            time.sleep(max(0.0, t + 1 / VIDEO_MAX_RATE - time.monotonic()))
+        end = time.monotonic()
+        out.close(min(end, t0 + seconds) if seconds else end)
+    except pspvideo.VideoError as e:
+        raise PspError(str(e))
+    finally:
+        signal.signal(signal.SIGINT, old)
+        if out.proc.poll() is None:     # some other error: still end the file
+            try:
+                out.close(time.monotonic())
+            except pspvideo.VideoError:
+                pass
+    took = time.monotonic() - t0
+    print(f"{path} ({out.seconds:.1f} s, {shots} screen updates, {shots / max(took, 0.001):.1f} per second)")
+
+
 # PC key (Tk keysym, lower case) -> PSP button, PPSSPP's default layout
 VIEW_KEYS = {
     "up": "up", "down": "down", "left": "left", "right": "right",
@@ -1470,7 +1585,7 @@ VIEW_KEYS = {
     "space": "start", "return": "start", "v": "select",
 }
 VIEW_STICK = {"i": (0, -1), "k": (0, 1), "j": (-1, 0), "l": (1, 0)}
-VIEW_HELP = "arrows, Z=✕ X=○ A=□ S=△ Q=L W=R Space=START V=SELECT IJKL=stick H=HOME Esc=quit"
+VIEW_HELP = "arrows, Z=✕ X=○ A=□ S=△ Q=L W=R Space=START V=SELECT IJKL=stick H=HOME F9=record Esc=quit"
 
 
 def ppm(rgb: bytes, w: int, h: int) -> bytes:
@@ -1482,6 +1597,8 @@ def view(p: "Psp", half: bool, frames: int = 0) -> None:
     One worker thread does all network traffic: button changes first, then a frame."""
     import queue
     import threading
+
+    import pspvideo
     try:
         import tkinter as tk
     except ImportError:
@@ -1499,6 +1616,8 @@ def view(p: "Psp", half: bool, frames: int = 0) -> None:
     title = ["PSP — connecting"]
     stop = threading.Event()
     shown = [0]
+    rec = [False]           # F9 asks for recording
+    screen = Screen(p, half)
 
     def wanted() -> tuple[int, int]:
         with lock:
@@ -1519,6 +1638,19 @@ def view(p: "Psp", half: bool, frames: int = 0) -> None:
         last = 0.0
         frame_s = 0.5
         n, t0 = 0, time.monotonic()
+        film: "pspvideo.Video | None" = None
+        note = ""           # the recording, in the window title
+
+        def end_film() -> None:
+            nonlocal film, note
+            if film:
+                f, film, note = film, None, ""
+                try:
+                    f.close(time.monotonic())
+                    print(f"recorded {f.path} ({f.seconds:.1f} s)", flush=True)
+                except pspvideo.VideoError as e:
+                    print(f"error: {e}", file=sys.stderr, flush=True)
+
         while not stop.is_set():
             try:
                 with lock:
@@ -1536,7 +1668,19 @@ def view(p: "Psp", half: bool, frames: int = 0) -> None:
                     p.request(CMD_PAD, cur[0], hold_ms, cur[1])
                     sent, last = cur, now
                 t = time.monotonic()
-                fr = p.frame(half, retry=False)
+                fr = (screen.grab(retry=False), screen.w, screen.h)
+                try:
+                    if rec[0] and not film:
+                        name = time.strftime("view-%Y%m%d-%H%M%S.mp4")
+                        film, note = pspvideo.Video(SHOTS / name, screen.w, screen.h), "  ● REC"
+                    if film:
+                        film.add(fr[0], t)
+                        if not rec[0]:
+                            end_film()
+                except pspvideo.VideoError as e:
+                    print(f"error: {e}", file=sys.stderr, flush=True)
+                    rec[0] = False
+                    end_film()
                 frame_s = max(time.monotonic() - t, frame_s * 0.8)   # follows slow frames at once
                 try:
                     frames_q.get_nowait()   # drop a frame the window did not show yet
@@ -1544,16 +1688,19 @@ def view(p: "Psp", half: bool, frames: int = 0) -> None:
                     pass
                 frames_q.put_nowait(fr)
                 n += 1
-                if not title[0].endswith("fps"):
+                if "fps" not in title[0]:
                     title[0] = "PSP — live"
                 if time.monotonic() - t0 >= 2:
                     title[0] = f"PSP — {n / (time.monotonic() - t0):.1f} fps"
                     n, t0 = 0, time.monotonic()
+                title[0] = title[0].replace("  ● REC", "") + note
+                stop.wait(max(0.0, t + 1 / VIDEO_MAX_RATE - time.monotonic()))
             except (OSError, PspError, zlib.error, struct.error) as e:
                 p.close()
                 sent = (0, 0)
                 title[0] = f"PSP — reconnecting ({e})"
                 stop.wait(1)
+        end_film()
         try:
             p.request(CMD_PAD, 0, 0, 0)
         except (OSError, PspError):
@@ -1588,6 +1735,8 @@ def view(p: "Psp", half: bool, frames: int = 0) -> None:
             close()
             return
         with lock:
+            if k == "f9" and is_down and k not in down:
+                rec[0] = not rec[0]
             if k == "h" and is_down and k not in down:
                 home[0] = 1
             if is_down:
@@ -1614,7 +1763,7 @@ def view(p: "Psp", half: bool, frames: int = 0) -> None:
     root.after(15, poll)
     root.mainloop()
     stop.set()
-    th.join(timeout=5)
+    th.join(timeout=70)     # a recording in progress has to be finished
     print(f"view closed, {shown[0]} frames shown")
 
 
@@ -2076,7 +2225,7 @@ def replay_cmd(p: "Psp", args: list[str]) -> None:
 
 def command(p: "Psp", cmd: str, args: list[str], ms: int) -> int:
     """Run one command; 2 = unknown command. Errors raise PspError."""
-    if cmd in ("shot", "put", "get", "rm", "run", "load", "view", "press", "info", "ls", "mkdir") and not Psp._version_warned:
+    if cmd in ("shot", "put", "get", "rm", "run", "load", "view", "video", "press", "info", "ls", "mkdir") and not Psp._version_warned:
         try:
             p.ping1()           # one cheap round trip: warns when plugin and tool are from different releases
         except (PspError, OSError):
@@ -2301,6 +2450,16 @@ def command(p: "Psp", cmd: str, args: list[str], ms: int) -> int:
         if len(rest) > 1 or (rest and not rest[0].isdigit()):
             raise PspError("usage: pspdb view [full] [N]")
         view(p, half, int(rest[0]) if rest else 0)
+    elif cmd == "video":
+        half = "full" not in args
+        rest = [a for a in args if a != "full"]
+        try:
+            seconds = float(rest[1]) if len(rest) == 2 else 0.0
+        except ValueError:
+            seconds = -1.0
+        if not 1 <= len(rest) <= 2 or not seconds >= 0:
+            raise PspError("usage: pspdb video FILE [SECONDS] [full]")
+        video(p, Path(rest[0]), seconds, half)
     elif cmd == "home":
         st, _ = p.request(CMD_HOME)
         print("ok" if st >= 0 else f"home not available ({st})")

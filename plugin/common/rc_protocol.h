@@ -56,6 +56,11 @@ enum {
     RC_CMD_FREEZE  = 26, /* a = address, b = value, c = RC_FREEZE_* << 8 | width.
                           * LIST: status = count, then count rc_freeze */
     RC_CMD_MACRO  = 27,  /* a = RC_MACRO_*, b = its argument; see below */
+    RC_CMD_DELTA   = 28, /* a = 1: half size; b = number of the delta shot the PC has (0: none),
+                          * c = number of this one; -> rc_shot_hdr + zlib stream (chunked):
+                          * for every 16-row band of the screen (17, top down) a u32 mask of its
+                          * 30 tiles of 16 x 16 pixels (8 x 8 at half size), then the pixels of
+                          * the set tiles, lowest bit (leftmost) first */
     RC_CMD_PROF    = 40, /* a = RC_PROF_*; see below */
     RC_CMD_RENAME  = 45, /* a, b = old and new path length, both follow; c = 1: replace; a = b = 0: -2 */
     RC_CMD_HASH    = 46, /* a = path length, path follows; status = file size, then its SHA-1 (20 bytes) */
@@ -297,6 +302,10 @@ typedef struct {
     int status;            /* >= 0 ok, < 0 error code */
     unsigned int len;      /* payload length or RC_LEN_CHUNKED */
 } rc_resp;
+
+/* rcShotBegin flags */
+#define RC_SHOT_HALF    1
+#define RC_SHOT_DELTA   2
 
 /* Pixel formats of the frame rows (same numbers as PSP_DISPLAY_PIXEL_FORMAT_*) */
 #define RC_FMT_565   0

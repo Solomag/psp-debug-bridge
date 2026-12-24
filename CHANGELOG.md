@@ -4,6 +4,8 @@ Full release notes are on the [Releases](../../releases) page. Updating: copy `S
 
 ## Unreleased
 - Several `ssid=` lines in `pspdb.ini` (up to 4): the saved networks are tried in order, so the same card works at the router, on a phone's hotspot or on a Linux access point. README: Without a router. Update the plugin.
+- `pspdb view` sends only the parts of the screen that changed (16 x 16 tiles). Update both the plugin and `pc/`; with an older plugin the tool works as before.
+- `pspdb video FILE [SECONDS] [full]`: record the screen to a video file through ffmpeg; in `view`, F9 does the same. No sound. New file `pc/pspvideo.py`.
 
 ## 2.10.0
 - Fix: with the XMB's own "USB Connection" the plugin kept writing to the Memory Stick (`battery.csv` every minute, the log, file commands over Wi-Fi) while the PC had it as a drive; both writing at once can damage the card's file system. The plugin now stops as it does with `pspdb usb storage`, also with `usb=0`. Update the plugin.

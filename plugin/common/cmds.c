@@ -50,10 +50,10 @@ static int send_chunk(const void *data, unsigned int n)
 /* the kernel module grabs and compresses the frame; we only send it */
 static int cmd_shot(const rc_req *q)
 {
-    char buf[2048];
+    char buf[4 + 1456];       /* a chunk with its length, one TCP segment */
     int half = q->a == 1;
     rcPowerTick();
-    int fmt = rcShotBegin(half);
+    int fmt = rcShotBegin((half ? RC_SHOT_HALF : 0) | (q->cmd == RC_CMD_DELTA ? RC_SHOT_DELTA : 0), q->b, q->c);
     if (fmt < 0) {
         cmd_log("shot: %08X", fmt);
         return send_resp(fmt, 0);
@@ -62,10 +62,11 @@ static int cmd_shot(const rc_req *q)
     rc_shot_hdr hdr = { half ? CMD_W / 2 : CMD_W, half ? CMD_H / 2 : CMD_H, fmt & 0xFF, (fmt >> 8) & 0xFF };
     if (ok) ok = send_chunk(&hdr, sizeof(hdr)) == 0;
     while (ok) {
-        int n = rcShotRead(buf, sizeof(buf));
+        int n = rcShotRead(buf + 4, sizeof(buf) - 4);
         if (n < 0) { cmd_log("shot read %d", n); ok = 0; break; }
         if (n == 0) break;
-        ok = send_chunk(buf, n) == 0;
+        memcpy(buf, &n, 4);   /* one send: a separate length is a packet of its own on Wi-Fi */
+        ok = tx_send(buf, n + 4) == 0;
     }
     rcShotEnd();
     if (ok) ok = send_chunk(NULL, 0) == 0;
@@ -548,7 +549,8 @@ static int cmd_dispatch(const rc_req *q)
     }
     switch (q->cmd) {
     case RC_CMD_PING:    r = cmd_ping(); break;
-    case RC_CMD_SHOT:    r = cmd_shot(q); break;
+    case RC_CMD_SHOT:
+    case RC_CMD_DELTA:   r = cmd_shot(q); break;
     case RC_CMD_INPUT:   r = cmd_input(q); break;
     case RC_CMD_HOME:    r = send_resp(rcHome(), 0); break;
     case RC_CMD_EXIT:    r = send_resp(rcExitGame(), 0); break;

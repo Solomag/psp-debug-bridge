@@ -1617,6 +1617,7 @@ def view(p: "Psp", half: bool, frames: int = 0) -> None:
     stop = threading.Event()
     shown = [0]
     rec = [False]           # F9 asks for recording
+    filming = [False]       # a video file is still open
     screen = Screen(p, half)
 
     def wanted() -> tuple[int, int]:
@@ -1650,6 +1651,7 @@ def view(p: "Psp", half: bool, frames: int = 0) -> None:
                     print(f"recorded {f.path} ({f.seconds:.1f} s)", flush=True)
                 except pspvideo.VideoError as e:
                     print(f"error: {e}", file=sys.stderr, flush=True)
+                filming[0] = False
 
         while not stop.is_set():
             try:
@@ -1673,6 +1675,7 @@ def view(p: "Psp", half: bool, frames: int = 0) -> None:
                     if rec[0] and not film:
                         name = time.strftime("view-%Y%m%d-%H%M%S.mp4")
                         film, note = pspvideo.Video(SHOTS / name, screen.w, screen.h), "  ● REC"
+                        filming[0] = True
                     if film:
                         film.add(fr[0], t)
                         if not rec[0]:
@@ -1763,7 +1766,9 @@ def view(p: "Psp", half: bool, frames: int = 0) -> None:
     root.after(15, poll)
     root.mainloop()
     stop.set()
-    th.join(timeout=70 if rec[0] else 5)     # a recording in progress has to be finished
+    th.join(timeout=5)
+    if filming[0]:
+        th.join(timeout=65)      # a video file is still open: it has to be finished
     print(f"view closed, {shown[0]} frames shown")
 
 

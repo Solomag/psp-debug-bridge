@@ -160,7 +160,7 @@ static void write_crash(const crash_ctx *c, SceUID thid)
     const char *what = code < 16 ? s_cause[code] : "Unknown";
 
     /* the Memory Stick is the PC's now: write once it is back */
-    while (g_storage)
+    while (ms_taken())
         sceKernelDelayThread(1000 * 1000);
     where(c->epc, at, sizeof(at));
     log_msg("crash: %s at %X (%s), see crash.log", what, c->epc, at);

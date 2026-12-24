@@ -165,6 +165,10 @@ static int cmd_putfile(const rc_req *q)
             return -1;
         }
         if (fill == CMD_IO_CHUNK || !left) {
+            if (fd >= 0 && (rcStatus() & RC_STATUS_STORAGE)) {
+                sceIoClose(fd);         /* a PC took the stick meanwhile: the rest is only received */
+                fd = RC_ERR_STORAGE;
+            }
             if (fd >= 0 && sceIoWrite(fd, buf, fill) == fill) written += fill;
             fill = 0;
         }
@@ -191,6 +195,7 @@ static int cmd_copy(const rc_req *q)
     if (out < 0) { sceIoClose(in); return send_resp(out, 0); }
     int n, total = 0, err = 0;
     while ((n = sceIoRead(in, buf, CMD_IO_CHUNK)) > 0) {
+        if (rcStatus() & RC_STATUS_STORAGE) { err = RC_ERR_STORAGE; break; }
         int w = sceIoWrite(out, buf, n);
         if (w != n) { err = w < 0 ? w : -4; break; }
         total += n;

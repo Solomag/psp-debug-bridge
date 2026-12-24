@@ -124,7 +124,7 @@ void log_msg(const char *f, ...)
 {
     char line[160];
     va_list ap;
-    if (g_storage) return;      /* the Memory Stick is the PC's now */
+    if (ms_taken()) return;     /* the Memory Stick is the PC's now */
     va_start(ap, f);
     int n = kvformat(line, sizeof(line) - 2, f, ap);
     va_end(ap);
@@ -1174,7 +1174,7 @@ static int battery_thread(SceSize args, void *argp)
                     power_call(0x2085D15D), power_call(0x8EFB3FA2), power_call(0x483CE86B),
                     power_call(0x28E12023), power_call(0x1E490401), power_call(0x87440F5E), mode);
 
-        if (g_storage) {                /* the Memory Stick is the PC's now */
+        if (ms_taken()) {               /* the Memory Stick is the PC's now */
             sceKernelDelayThread(cfg.battery_log * 1000 * 1000);
             continue;
         }
@@ -1422,7 +1422,7 @@ int rcFps(int ms, int *out)
 int rcStatus(void)
 {
     return g_hooks | ((o_vsh_read != NULL || g_hijacked) ? RC_STATUS_VSH : 0)
-         | (g_storage ? RC_STATUS_STORAGE : 0) | (usb_link_attached() ? RC_STATUS_USB : 0)
+         | (ms_taken() ? RC_STATUS_STORAGE : 0) | (usb_link_attached() ? RC_STATUS_USB : 0)
          | (cfg.usb ? usb_link_state() << RC_STATUS_USB_SHIFT : 0);
 }
 

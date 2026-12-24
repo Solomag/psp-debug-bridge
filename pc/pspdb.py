@@ -204,6 +204,10 @@ class PspError(Exception):
     pass
 
 
+STORAGE_TEXT = ("the Memory Stick is the PC's now (USB storage mode): `pspdb usb back` first, "
+                "or leave USB Connection on the PSP")
+
+
 class StorageMode(PspError):
     """Refused: the Memory Stick is the PC's (not worth retrying)."""
 
@@ -797,7 +801,7 @@ class Psp:
         if st == ERR_PROTECTED:
             raise PspError("refused: pspdb does not write to the PSP's own flash (flash0: flash1: ...)")
         if st == ERR_STORAGE:
-            raise StorageMode("the Memory Stick is the PC's now (USB storage mode): `pspdb usb back` first")
+            raise StorageMode(STORAGE_TEXT)
         return st, data
 
     def _reply(self) -> tuple[int, bytes]:
@@ -1097,7 +1101,7 @@ class Psp:
             if st == ERR_BUSY:
                 raise PspError("the PSP is busy with a command from the other link (USB or Wi-Fi); try again")
             if st == ERR_STORAGE:
-                raise StorageMode("the Memory Stick is the PC's now (USB storage mode): `pspdb usb back` first")
+                raise StorageMode(STORAGE_TEXT)
             if st == ERR_PROTECTED:
                 raise PspError("refused: pspdb does not write to the PSP's own flash (flash0: flash1: ...)")
             if st != PUT_ACK:

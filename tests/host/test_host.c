@@ -18,9 +18,10 @@ static struct { int file, pos, open; } fd[8];
 static jmp_buf power;
 static int writes, cut_at, xmb_ok, api, threads, failing, away;
 static int (*thread)(SceSize, void *);
-volatile int g_storage;
+static int pc, pc_after_fps, pc_writes;     /* the PC has the stick for so many waits; writes of ours meanwhile */
+int ms_taken(void) { return pc > 0; }
 
-static void tick(void) { if (++writes == cut_at) longjmp(power, 1); }
+static void tick(void) { if (pc > 0) pc_writes++; if (++writes == cut_at) longjmp(power, 1); }
 static int look(const char *n)
 {
     for (int i = 0; i < NFILES; i++) if (fs[i].used && !strcasecmp(fs[i].name, n)) return i;
@@ -79,14 +80,14 @@ int sceIoRename(const char *a, const char *b)
     snprintf(fs[i].name, sizeof(fs[i].name), "%s", b);
     return 0;
 }
-int sceKernelDelayThread(int us) { (void)us; if (!xmb_ok && thread) longjmp(power, 3); return 0; }
+int sceKernelDelayThread(int us) { (void)us; if (pc > 0) pc--; if (!xmb_ok && thread) longjmp(power, 3); return 0; }
 int sceKernelExitDeleteThread(int r) { return r; }
 int sceKernelInitApitype(void) { return api; }
 void *sceKernelFindModuleByName(const char *n) { (void)n; return xmb_ok ? fs : 0; }
 int sceKernelCreateThread(const char *n, int (*f)(SceSize, void *), int p, int s, int a, void *o)
 { (void)n; (void)p; (void)s; (void)a; (void)o; thread = f; return 1; }
 int sceKernelStartThread(int t, int n, void *a) { (void)t; (void)n; (void)a; threads++; return 0; }
-int rcFps(int ms, int *v) { (void)ms; v[0] = 60; return 0; }
+int rcFps(int ms, int *v) { (void)ms; v[0] = 60; pc = pc_after_fps; return 0; }
 void log_msg(const char *f, ...) { (void)f; }
 static int held;
 static void *set_handler(void *h) { held = ((int (*)(const char *, int))h)("x", 1) < 0; return 0; }
@@ -139,7 +140,7 @@ static void start(const char *list)
 {
     memset(fs, 0, sizeof(fs));
     writes = threads = failing = away = 0;
-    g_storage = 0;
+    pc = pc_after_fps = pc_writes = 0;
     api = 0x210;                                /* the XMB */
     put(LIST, list);
     put(ARMED, "OLD");
@@ -153,6 +154,11 @@ int main(void)
     start("NEW");
     CHECK(boot() == 1 && is(LIST, "NEW") && is(ARMED, 0) && is(TRYING, 0) && threads == 1);
     CHECK(boot() == 1 && threads == 1 && is(LIST, "NEW"));
+
+    /* a PC takes the stick (the XMB's USB Connection) before the check is over: no write until it is back */
+    start("NEW");
+    pc_after_fps = 3;
+    CHECK(boot() == 1 && pc == 0 && pc_writes == 0 && is(LIST, "NEW") && is(TRYING, 0));
 
     /* a list that hangs: taken back on the second boot, which goes on without the other plugins */
     start("NEW hangs");

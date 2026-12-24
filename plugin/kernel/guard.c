@@ -95,12 +95,14 @@ static int guard_thread(SceSize args, void *argp)
     /* a working XMB flips its buffers all the time (~60 per second) */
     for (i = 0; ; i++) {
         v[0] = 0;
-        if (!g_storage && rcFps(1000, v) >= 0 && v[0] >= 10) break;
+        if (!ms_taken() && rcFps(1000, v) >= 0 && v[0] >= 10) break;
         if (i == 0) log_msg("guard: no frames from the XMB yet (%d)", v[0]);
         sceKernelDelayThread(1000 * 1000);
     }
     /* until it is gone: the stick may be the PC's for a while ("USB Connection") */
     for (i = 0; ; i++) {
+        while (ms_taken())
+            sceKernelDelayThread(1000 * 1000);
         int r = sceIoRemove(TRYING);
         if (i == 0 || r >= 0) log_msg("guard: the XMB works, the new PLUGINS.TXT stays: %X", r);
         if (r >= 0 || r == NO_FILE) break;

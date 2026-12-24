@@ -48,6 +48,26 @@ static int xmb_storage(void)
 }
 
 /*
+ * The Memory Stick is the PC's now: our own storage mode, or the system's storage
+ * driver with a PC on it (the XMB's "USB Connection", a homebrew's USB mode).
+ * Nothing of ours may write to the stick then. Asked before every write, also with
+ * usb=0, when the USB thread does not run. Once a PC took the stick it stays the
+ * PC's until the cable is out or the driver stops: a sleeping PC still has it mounted.
+ * On a charger no PC ever takes it, so nothing stops there.
+ */
+int ms_taken(void)
+{
+    static volatile int s_had;
+    if (g_storage) return 1;
+    int k1 = pspSdkSetK1(0);        /* asked from user mode too (rcStatus) */
+    int st = sceUsbGetDrvState(PSP_USBSTOR_DRIVERNAME) == 1 ? sceUsbGetState() : 0;
+    pspSdkSetK1(k1);
+    if (!(st & PSP_USB_CABLE_CONNECTED)) s_had = 0;
+    else if (st & PSP_USB_CONNECTION_ESTABLISHED) s_had = 1;
+    return s_had;
+}
+
+/*
  * The XMB's "USB Connection" screen loads the storage modules and starts the
  * storage driver; with "Auto Connect" it opens on every cable plug and stays open
  * after the cable is out. s_kept: the port was taken back from that screen, ours

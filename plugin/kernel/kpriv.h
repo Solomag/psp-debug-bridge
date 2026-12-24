@@ -5,7 +5,8 @@
 #include <stdarg.h>
 
 extern char g_dir[];
-extern volatile int g_storage;      /* the Memory Stick is a USB drive: nothing of ours writes to it */
+extern volatile int g_storage;      /* pspdb usb storage is on */
+int ms_taken(void);                 /* the Memory Stick is a USB drive, ours or the XMB's: nothing of ours writes to it */
 
 void log_msg(const char *f, ...);
 int kvformat(char *out, int max, const char *f, va_list ap);

@@ -197,6 +197,7 @@ static int cmd_copy(const rc_req *q)
     int n, total = 0, err = 0;
     while ((n = sceIoRead(in, buf, CMD_IO_CHUNK)) > 0) {
         if (rcStatus() & RC_STATUS_STORAGE) { err = RC_ERR_STORAGE; break; }
+        if (tx_nap(0)) { err = -4; break; }      /* the network is wanted elsewhere */
         int w = sceIoWrite(out, buf, n);
         if (w != n) { err = w < 0 ? w : -4; break; }
         total += n;

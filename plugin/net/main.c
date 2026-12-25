@@ -45,6 +45,8 @@ static int g_own_first;         /* game or homebrew: the network was ours at sta
 static int g_xmb_hooked;        /* XMB: the system's network calls come to us (rcXmbNet) */
 static volatile int g_sys_ui;   /* XMB: a system network screen is open: hands off the Wi-Fi ... */
 static volatile int g_sys_idle; /* ... and our thread has let go of it */
+static volatile int g_rss;      /* XMB: the RSS channel asks for the whole network ... */
+static volatile int g_rss_done; /* ... and has it, until the XMB restarts */
 static int g_we_connected;      /* the access point connection is one we asked for */
 
 static struct {
@@ -375,13 +377,14 @@ static int install_hooks(void)
  * we connect again, or serve on the connection the system kept.
  */
 typedef int (*fn5)(int, int, int, int, int);
-static unsigned int g_xtramp[6][2] __attribute__((aligned(16)));
+static unsigned int g_xtramp[7][2] __attribute__((aligned(16)));
 #define XMB_REAL(i) ((fn5)(void *)g_xtramp[i])(a, b, c, d, e)
 #define XMB_ARGS int a, int b, int c, int d, int e
 
 static int xk_ui_open(XMB_ARGS)
 {
     int t;
+    if (g_rss_done) return XMB_REAL(0);
     g_sys_ui = 1;
     g_leaving = 1;
     for (t = 0; t < 1200 && !g_sys_idle; t++)   /* a command in progress (fps) ends first */
@@ -415,11 +418,56 @@ static int xk_net_term(XMB_ARGS)   { return xk_keep(3, "sceNetTerm", a, b, c, d,
 static int xk_apctl_init(XMB_ARGS) { return xk_keep(4, "sceNetApctlInit", a, b, c, d, e); }
 static int xk_apctl_term(XMB_ARGS) { return xk_keep(5, "sceNetApctlTerm", a, b, c, d, e); }
 
+/*
+ * launcher_plugin is about to try the network modules (RSS channel): wait until
+ * our thread has shut our network down, then let the launcher go on.
+ */
+static int xk_rss(XMB_ARGS)
+{
+    int t;
+    g_rss = 1;
+    g_leaving = 1;
+    for (t = 0; t < 1500 && !g_rss_done; t++)
+        sceKernelDelayThread(10 * 1000);
+    if (!g_rss_done) log_msg("RSS channel: the network was not released in time");
+    return XMB_REAL(6);
+}
+
 static void install_xmb_hooks(void)
 {
-    static void *const h[6] = { (void *)xk_ui_open, (void *)xk_ui_close, (void *)xk_net_init,
-                                (void *)xk_net_term, (void *)xk_apctl_init, (void *)xk_apctl_term };
+    static void *const h[7] = { (void *)xk_ui_open, (void *)xk_ui_close, (void *)xk_net_init,
+                                (void *)xk_net_term, (void *)xk_apctl_init, (void *)xk_apctl_term,
+                                (void *)xk_rss };
     g_xmb_hooked = rcXmbNet(h, &g_xtramp[0][0]) == 0;
+}
+
+/*
+ * RSS channel: our sockets are closed. Take the network down and unload its
+ * modules, as if the plugin were off; nothing of it is touched again before the
+ * XMB restarts (the USB link is the kernel part's and stays).
+ */
+static void rss_release(void)
+{
+    int t, r;
+    log_msg("RSS channel: network off until the XMB restarts");
+    if (g_we_connected) {
+        sceNetApctlDisconnect();
+        for (t = 0; t < 50 && net_state() > 0; t++)
+            sceKernelDelayThread(100 * 1000);
+        g_we_connected = 0;
+    }
+    r = sceNetApctlTerm();
+    log_msg("apctl term %08X", r);
+    r = sceNetInetTerm();
+    log_msg("inet term %08X", r);
+    r = sceNetTerm();
+    log_msg("net term %08X", r);
+    g_net_mine = 0;
+    r = rcNetUnload();
+    log_msg("network modules unloaded: %08X", r);
+    g_rss_done = 1;
+    for (;;)
+        sceKernelDelayThread(1000 * 1000);
 }
 
 /* a system screen has the Wi-Fi: our sockets are closed, let the connection go and wait */
@@ -434,11 +482,11 @@ static void system_aside(void)
         g_we_connected = 0;
     }
     g_sys_idle = 1;
-    while (g_sys_ui)
+    while (g_sys_ui && !g_rss)
         sceKernelDelayThread(200 * 1000);
     g_sys_idle = 0;
     g_leaving = 0;
-    if (g_sys_ui) g_leaving = 1;    /* opened again while we decided */
+    if (g_sys_ui || g_rss) g_leaving = 1;   /* opened again while we decided, or RSS */
     log_msg("system network screen closed");
 }
 
@@ -959,6 +1007,7 @@ static int server_thread(SceSize args, void *argp)
 
     for (;;) {
         if (g_leaving) {
+            if (g_rss) rss_release();
             if (g_xmb_hooked) { system_aside(); continue; }
             if (g_handover && ho_swap(HO_ASKED, HO_TAKEN)) { hand_over(); continue; }
             int aside = step_aside();

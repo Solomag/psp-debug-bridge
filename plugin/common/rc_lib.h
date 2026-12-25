@@ -26,6 +26,7 @@ int rcFps(int ms, int *out);
 int rcHookNet(int which, void *hook, unsigned int *tramp);
 int rcNetMod(int which);       /* modid of inet (0) or sceNet (1), 0 if not loaded */
 int rcNetLoad(void);
+int rcNetUnload(void);       /* XMB: unload the network modules we loaded */
 int rcXmbNet(void *const *hooks, unsigned int *tramps);   /* XMB: see kernel main.c */
 int rcLock(int on);            /* 1: take the command lock (< 0 = busy), 0: give it back */
 int rcUsbMode(int mode);       /* RC_USBMODE_*: replies at once, switches after ~0.5 s */

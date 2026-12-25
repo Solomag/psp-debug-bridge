@@ -1380,6 +1380,14 @@ int rcHookNet(int which, void *hook, unsigned int *tramp)
     return ret;
 }
 
+static const struct { const char *path, *name; } mods[] = {
+    { "flash0:/kd/ifhandle.prx",        "sceNet_Service" },        /* ifhandle's module name */
+    { "flash0:/kd/pspnet.prx",          "sceNet_Library" },
+    { "flash0:/kd/pspnet_inet.prx",     "sceNetInet_Library" },
+    { "flash0:/kd/pspnet_apctl.prx",    "sceNetApctl_Library" },
+};
+static SceUID s_sys_uid[4];             /* the ones we loaded (uid), see sys_net_ours */
+
 /*
  * XMB: the system's network screens (netconf_plugin) and vsh_module use the
  * same network libraries as our net module. A connection of ours made Network
@@ -1397,8 +1405,9 @@ static const struct { const char *mod, *lib; u32 nid; } s_xmb_fn[XMB_FN_N] = {
     { "vsh_module", "sceNetApctl", 0xE2F91F9B },                /* sceNetApctlInit */
     { "vsh_module", "sceNetApctl", 0xB3EDD0EC },                /* sceNetApctlTerm */
 };
-static u32 s_xmb_hook[XMB_FN_N];
+static u32 s_xmb_hook[XMB_FN_N + 1];     /* the last one: launcher_patch */
 static u32 *s_xmb_tramp;                /* 2 words each, in the net module */
+static void launcher_patch(SceModule *mod);
 static STMOD_HANDLER s_xmb_prev;
 
 typedef struct {
@@ -1441,22 +1450,81 @@ static void xmb_patch(SceModule *mod)
     }
 }
 
+/*
+ * XMB: before the network dialog of the RSS channel, launcher_plugin loads
+ * ifhandle.prx to try and unloads it at once; with our net modules in, that
+ * fails and the channel spins for ever. So the call of the load is pointed at
+ * the net module, which takes our whole network down first and then goes on to
+ * the launcher's own function. Found by its shape, not by its address:
+ *     lui a0 / addiu a0   "flash0:/kd/ifhandle.prx"
+ *     jal load ; li a1,1 ; bltz v0
+ */
+static void launcher_patch(SceModule *mod)
+{
+    static const char path[] = "flash0:/kd/ifhandle.prx";
+    if (strcmp(mod->modname, "launcher_plugin_module")) return;
+    u32 lo = mod->text_addr, hi = lo + mod->text_size + mod->data_size;
+    u32 *w = (u32 *)lo + 2, *end = (u32 *)(lo + mod->text_size) - 2;
+    u32 h = s_xmb_hook[XMB_FN_N];
+    for (; w < end; w++) {
+        if (w[0] >> 26 != 3 || w[1] != 0x24050001 || w[2] >> 16 != 0x0440
+            || w[-2] >> 16 != 0x3C04 || w[-1] >> 16 != 0x2484) continue;
+        u32 s = (w[-2] << 16) + (u32)(int)(short)w[-1];
+        if (s < lo || s + sizeof(path) > hi || memcmp((const void *)s, path, sizeof(path))) continue;
+        u32 jal = 0x0C000000 | ((h >> 2) & 0x03FFFFFF);
+        if (w[0] == jal || (((u32)w ^ h) & 0xF0000000)) return;
+        s_xmb_tramp[XMB_FN_N * 2] = 0x08000000 | (w[0] & 0x03FFFFFF);   /* j load */
+        s_xmb_tramp[XMB_FN_N * 2 + 1] = 0;                              /* delay slot */
+        sceKernelDcacheWritebackAll();
+        sceKernelIcacheInvalidateAll();
+        _sw(jal, (u32)w);
+        sceKernelDcacheWritebackAll();
+        sceKernelIcacheInvalidateAll();
+        log_msg("launcher: network probe hooked");
+        return;
+    }
+    log_msg("launcher: network probe not found");
+}
+
+/* XMB: stop and unload the system network modules we loaded, last one first */
+int rcNetUnload(void)
+{
+    int k1 = pspSdkSetK1(0), i, ret = 0;
+    for (i = (int)(sizeof(mods) / sizeof(mods[0])) - 1; i >= 0; i--) {
+        SceModule *m = (SceModule *)sceKernelFindModuleByName(mods[i].name);
+        if (!m) continue;
+        if (s_sys_uid[i] <= 0 || m->modid != s_sys_uid[i]) {
+            log_msg("unload %s: not ours, stays", mods[i].path);
+            ret = -1;
+            continue;
+        }
+        int st = 0, r = sceKernelStopModule(s_sys_uid[i], 0, NULL, &st, NULL);
+        if (r >= 0) r = sceKernelUnloadModule(s_sys_uid[i]);
+        log_msg("unload %s: %X", mods[i].path, r);
+        if (r < 0) ret = r;
+        else s_sys_uid[i] = 0;
+    }
+    pspSdkSetK1(k1);
+    return ret;
+}
+
 static int xmb_module_start(SceModule *mod)
 {
+    launcher_patch(mod);
     xmb_patch(mod);
     return s_xmb_prev ? s_xmb_prev(mod) : 0;
 }
 
-/* hooks: XMB_FN_N functions of the net module; tramps: 2 words for each */
+/* hooks: XMB_FN_N + 1 functions of the net module; tramps: 2 words for each */
 int rcXmbNet(void *const *hooks, unsigned int *tramps)
 {
     int k1 = pspSdkSetK1(0), ret = 0, i;
     static int on;
-    if (on || sceKernelInitApitype() < 0x200 || !user_range_ok(hooks, XMB_FN_N * 4)
-        || !user_range_ok(tramps, XMB_FN_N * 8) || ((u32)tramps & 3)) {
+    if (on || sceKernelInitApitype() < 0x200 || !user_range_ok(hooks, (XMB_FN_N + 1) * 4)
+        || !user_range_ok(tramps, (XMB_FN_N + 1) * 8) || ((u32)tramps & 3)) {
         ret = -1;
     } else {
-        for (i = 0; i < XMB_FN_N; i++) {
+        for (i = 0; i <= XMB_FN_N; i++) {
             s_xmb_hook[i] = (u32)hooks[i];
             if (!user_range_ok(hooks[i], 4) || (s_xmb_hook[i] & 3)) ret = -1;
         }
@@ -1470,6 +1538,8 @@ int rcXmbNet(void *const *hooks, unsigned int *tramps)
             SceModule *m = (SceModule *)sceKernelFindModuleByName(s_xmb_fn[i].mod);
             if (m) xmb_patch(m);
         }
+        SceModule *lp = (SceModule *)sceKernelFindModuleByName("launcher_plugin_module");
+        if (lp) launcher_patch(lp);
         sctrlFlushCache();
     }
     log_msg("xmb network hooks: %d", ret);
@@ -1696,14 +1766,6 @@ static int load_and_start(const char *path, int pid, int argl, const void *args)
     if (r < 0) { sceKernelUnloadModule(m); return r; }
     return m;
 }
-
-static const struct { const char *path, *name; } mods[] = {
-    { "flash0:/kd/ifhandle.prx",        "sceNet_Service" },        /* ifhandle's module name */
-    { "flash0:/kd/pspnet.prx",          "sceNet_Library" },
-    { "flash0:/kd/pspnet_inet.prx",     "sceNetInet_Library" },
-    { "flash0:/kd/pspnet_apctl.prx",    "sceNetApctl_Library" },
-};
-static SceUID s_sys_uid[4];             /* the ones we loaded (uid), see sys_net_ours */
 
 /*
  * Memory (KB) the network needs in the partition, as measured on a PSP-3000:

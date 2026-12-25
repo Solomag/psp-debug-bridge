@@ -149,7 +149,7 @@ USB_ERRORS = {-1: "bad mode", -2: "storage mode works in the XMB only (quit the 
               -5: "the XMB's USB Connection or the Camera app has the port: leave it on the PSP first",
               -6: "PSPLink has the USB port (pspdb uses its connection)"}
 ERR_BUSY, ERR_STORAGE, ERR_PROTECTED = -20, -21, -22
-PC_VERSION = "2.11.0"     # the plugin version this tool was released with (tools/package.sh checks it)
+PC_VERSION = "2.11.1"     # the plugin version this tool was released with (tools/package.sh checks it)
 USB_VID, USB_PID = 0x054C, 0x01CE
 USB_EP_IN, USB_EP_OUT, USB_PACKET = 0x81, 0x02, 64
 USB_REQ_RESET, USB_RESET_ACK = 1, -30

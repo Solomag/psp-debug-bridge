@@ -362,7 +362,7 @@ static int cmd_mem(void)
 /* PEEK: a = address, b = length; status = length or the error, then the bytes chunked */
 static int cmd_peek(const rc_req *q)
 {
-    char buf[1024];
+    char buf[4 + 1024];       /* a chunk with its length, as in cmd_shot */
     unsigned int addr = q->a, left = q->b;
     if (left == 0 || left > 32 * 1024 * 1024) return send_resp(-1, 0);
     /* the whole range first, so a refusal comes before any data */
@@ -370,10 +370,11 @@ static int cmd_peek(const rc_req *q)
     if (r < 0) return send_resp(r, 0);
     int ok = send_resp(q->b, RC_LEN_CHUNKED) == 0;
     while (ok && left) {
-        int n = left > sizeof(buf) ? (int)sizeof(buf) : (int)left;
-        n = rcPeek(addr, buf, n);
+        int n = left > sizeof(buf) - 4 ? (int)sizeof(buf) - 4 : (int)left;
+        n = rcPeek(addr, buf + 4, n);
         if (n <= 0) { ok = 0; break; }
-        ok = send_chunk(buf, n) == 0;
+        memcpy(buf, &n, 4);
+        ok = tx_send(buf, n + 4) == 0;
         addr += n;
         left -= n;
     }

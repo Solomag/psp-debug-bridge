@@ -827,13 +827,24 @@ static int wait_fd(int s, short ev, int ms)
     }
 }
 
-static int send_all(int s, const void *buf, int len)
+#define NET_ENOBUFS 105
+
+static __attribute__((noinline)) int send_all(int s, const void *buf, int len)
 {
     const char *p = buf;
+    int stuck = 0;
     while (len > 0) {
         if (wait_fd(s, SCE_NET_INET_POLLOUT, 15000) <= 0) return -1;
         int n = (int)sceNetInetSend(s, p, len, 0);
-        if (n <= 0) return -1;
+        if (n <= 0) {
+            /* a game's small network pool runs out under a long transfer: it
+             * frees up as packets go out, so wait instead of dropping the PC */
+            if (n == 0 || sceNetInetGetErrno() != NET_ENOBUFS || ++stuck > 1500 || g_leaving)
+                return -1;
+            sceKernelDelayThread(10 * 1000);
+            continue;
+        }
+        stuck = 0;
         p += n; len -= n;
     }
     return 0;

@@ -2,6 +2,9 @@
 
 Full release notes are on the [Releases](../../releases) page. Updating: copy `SEPLUGINS/pspdb/` over the old one (keep your own `pspdb.ini`) and reboot the PSP; take `pc/` from the same release.
 
+## 2.11.1
+- Fix: over Wi-Fi in a game, a long read (memory search, a big `peek`) could drop the connection when the game's network pool ran out; the plugin now waits for room and goes on. Update the plugin.
+
 ## 2.11.0
 - Fix: with the plugin on, the XMB's RSS Channel kept loading for ever. Opening it now turns the plugin's network off (as if the plugin were off) until the XMB restarts; the USB link stays. Update the plugin.
 - Several `ssid=` lines in `pspdb.ini` (up to 4): the saved networks are tried in order, so the same card works at the router, on a phone's hotspot or on a Linux access point. README: Without a router. Update the plugin.

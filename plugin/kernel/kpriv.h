@@ -31,6 +31,9 @@ void trace_boot(int kb);              /* module_start with trace=1: hooks and bu
 /* guard.c */
 void guard_boot(void);              /* module_start: PLUGINS.TXT on trial, or taken back */
 
+/* watchdog.c */
+void watchdog_start(int watchdog, int stay_awake);
+
 /* usb_link.c */
 int usb_link_register(void);       /* module_start: register the driver */
 void usb_link_start(void);          /* start the USB thread */

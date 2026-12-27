@@ -2,6 +2,9 @@
 
 Full release notes are on the [Releases](../../releases) page. Updating: copy `SEPLUGINS/pspdb/` over the old one (keep your own `pspdb.ini`) and reboot the PSP; take `pc/` from the same release.
 
+## 2.12.0
+- For a PSP left unattended: `watchdog=1` in `pspdb.ini` makes a hung PSP turn off and back on by itself (syscon's hardware watchdog and the clock alarm), also when a program takes the whole CPU for two minutes. `stay_awake=1` stops the automatic sleep, so the PSP stays on the network. Both are off by default. Tried on a PSP-3000, 6.61 ARK. Update the plugin.
+
 ## 2.11.1
 - Fix: over Wi-Fi in a game, a long read (memory search, a big `peek`) could drop the connection when the game's network pool ran out; the plugin now waits for room and goes on. Update the plugin.
 

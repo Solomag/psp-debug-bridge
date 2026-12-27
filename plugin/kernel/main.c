@@ -60,7 +60,9 @@ static struct {
     int crash_log;       /* 0 off, 1 on unless another debugger's handler is in place, 2 on anyway */
     int trace;           /* 1: record allocations from the start (meminfo.c) */
     int trace_kb;        /* trace buffer, in kernel memory */
-} cfg = { 20, 300, PSP_MEMORY_PARTITION_USER, 1, 1, 10, 700, 60, "", 1, 1, 1, 0, 256 };
+    int watchdog;        /* a hung PSP turns off and back on (watchdog.c) */
+    int stay_awake;      /* no automatic sleep */
+} cfg = { 20, 300, PSP_MEMORY_PARTITION_USER, 1, 1, 10, 700, 60, "", 1, 1, 1, 0, 256, 0, 0 };
 static SceUID g_reserve = -1;
 
 /* ------------------------------------------------------------------ */
@@ -183,6 +185,8 @@ static void read_config(void)
             else if (!strcmp(line, "crash_log")) cfg.crash_log = parse_int(v);
             else if (!strcmp(line, "trace")) cfg.trace = parse_int(v);
             else if (!strcmp(line, "trace_kb")) cfg.trace_kb = parse_int(v);
+            else if (!strcmp(line, "watchdog")) cfg.watchdog = parse_int(v);
+            else if (!strcmp(line, "stay_awake")) cfg.stay_awake = parse_int(v);
             else if (!strcmp(line, "exclude")) {
                 int k = 0;
                 while (v[k] && v[k] != '\r' && k < (int)sizeof(cfg.exclude) - 1) { cfg.exclude[k] = v[k]; k++; }
@@ -2141,6 +2145,7 @@ int module_start(SceSize args, void *argp)
     if (cfg.trace && sceKernelInitApitype() < 0x200)    /* games and homebrew, not the XMB */
         trace_boot(cfg.trace_kb);
     crash_init(cfg.crash_log);
+    watchdog_start(cfg.watchdog, cfg.stay_awake);
     if (sceKernelInitApitype() < 0x200 && is_homebrew() && cfg.enabled_hbw && cfg.hbw_reserve_kb > 0) {
         const char *file = sceKernelInitFileName();
         int part = (cfg.partition <= 0 || cfg.partition == 5) ? PSP_MEMORY_PARTITION_USER : cfg.partition;

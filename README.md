@@ -133,7 +133,7 @@ Mass storage mode uses the system's own USB ID, so it needs no extra driver. The
 Speeds on a PSP-3000 (Windows 10, USB 2.0): `get` about 6–7 MB/s; `put` about 3 MB/s when the PC tool knows usbhostfs_pc's folder (the file goes in through `host0:` and the plugin copies it), else about 1 MB/s. The PC tool finds that folder from the running usbhostfs_pc and remembers it; `--host0 FOLDER` or the `PSPDB_HOST0` variable give it by hand.
 
 - **Leave PSPLink with `pspdb exit` or PSPLink's own `exit` in pspsh** (`pspdb reboot` and `run` work too). HOME does nothing inside PSPLink on our PSP-3000, with or without pspdb; if nothing answers, hold POWER for about 10 s.
-- **On Windows, after you stop usbhostfs_pc, unplug the cable and plug it in again** before starting it again. Otherwise the new usbhostfs_pc never gets through to PSPLink: it prints "Connected to device" and "waiting for device..." over and over. Run only one usbhostfs_pc at a time.
+- **To restart usbhostfs_pc without touching the cable, update both parts of PSPLink**: `usbhostfs.prx` on the PSP and `usbhostfs_pc` on the PC, from a psplinkusb build of 26 December 2026 or later. If either is older, on Windows unplug the cable and plug it in again after a restart; until then usbhostfs_pc prints "Connected to device" over and over. With both new, after a write to `host0:` was cut off it may print "USB handshake failed" once and then connect by itself. Run only one usbhostfs_pc at a time.
 - If usbhostfs_pc stops while the plugin is sending, the plugin gives up after 10 s and logs that the link is stuck; commands over Wi-Fi keep working.
 
 ## PC tool
@@ -272,7 +272,7 @@ Please open an issue with the output of `pspdb info`, the PSP model, the firmwar
 - No login: anyone on the PSP's Wi-Fi network or cable can use it (see [SECURITY.md](SECURITY.md)). `put`, `copy`, `rm` and `mkdir` refuse the PSP's own flash (`flash0:`, `flash1:`, ...).
 - Over USB in a game, Wi-Fi stays off for that run (with `usb_skips_wifi=1`); unplugging does not bring it up.
 - `pspdb usb storage` works in the XMB only.
-- With PSPLink, HOME does not leave it (leave with `pspdb exit` or pspsh's `exit`), and on Windows a restarted usbhostfs_pc needs a cable replug (see With PSPLink).
+- With PSPLink, HOME does not leave it (leave with `pspdb exit` or pspsh's `exit`), and with a PSPLink older than 26 December 2026 a restarted usbhostfs_pc needs a cable replug on Windows (see With PSPLink).
 - Under the debug link the PSP charges from USB only at about 70 % or lower (see Charging).
 - With "USB Auto Connect" on, every cable plug in the XMB opens the XMB's "USB Connection" first; the debug link comes back once the cable is pulled and plugged in again, or once that screen is left.
 - A large file sent over Wi-Fi while a game runs is slow: the game leaves little network memory.

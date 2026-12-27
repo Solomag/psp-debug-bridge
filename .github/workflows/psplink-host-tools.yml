@@ -10,7 +10,7 @@ on:
     branches: [ci-host-tools]
 
 env:
-  PSPLINKUSB_REF: 609e014a9d271ed6ffda50b00b9cdfe423c7cabf
+  PSPLINKUSB_REF: 4409c51ca1993386c18da1e97e4e57a4d4006601
 
 jobs:
   build:

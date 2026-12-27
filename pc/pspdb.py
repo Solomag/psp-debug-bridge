@@ -149,7 +149,7 @@ USB_ERRORS = {-1: "bad mode", -2: "storage mode works in the XMB only (quit the 
               -5: "the XMB's USB Connection or the Camera app has the port: leave it on the PSP first",
               -6: "PSPLink has the USB port (pspdb uses its connection)"}
 ERR_BUSY, ERR_STORAGE, ERR_PROTECTED = -20, -21, -22
-PC_VERSION = "2.12.0"     # the plugin version this tool was released with (tools/package.sh checks it)
+PC_VERSION = "2.12.1"     # the plugin version this tool was released with (tools/package.sh checks it)
 USB_VID, USB_PID = 0x054C, 0x01CE
 USB_EP_IN, USB_EP_OUT, USB_PACKET = 0x81, 0x02, 64
 USB_REQ_RESET, USB_RESET_ACK = 1, -30
@@ -1584,6 +1584,11 @@ VIEW_KEYS = {
     "z": "x", "x": "o", "a": "s", "s": "t", "q": "l", "w": "r",
     "space": "start", "return": "start", "v": "select",
 }
+# A press is a click only when it is short: some games take 0.5 s for a long press. A slow
+# frame between press and release would make one of every tap, so the release goes first.
+VIEW_SLOW_FRAME = 0.15      # seconds
+VIEW_TAP = 0.4              # held longer: the picture goes on meanwhile
+VIEW_MIN_PRESS = 0.08       # a game must see the press
 VIEW_STICK = {"i": (0, -1), "k": (0, 1), "j": (-1, 0), "l": (1, 0)}
 VIEW_HELP = "arrows, Z=✕ X=○ A=□ S=△ Q=L W=R Space=START V=SELECT IJKL=stick H=HOME F9=record Esc=quit"
 
@@ -1611,6 +1616,9 @@ def view(p: "Psp", half: bool, frames: int = 0) -> None:
     tk.Label(root, text=VIEW_HELP, anchor="w").pack(fill="x")
     lock = threading.Lock()
     down: set[str] = set()
+    tapped: set[str] = set()        # pressed since the last look: a tap shorter than a frame still counts
+    lifted: dict[str, float] = {}   # let go since the last look, and when
+    told: set[str] = set()          # the keys the PSP was last told of
     home = [0]
     frames_q: "queue.Queue[tuple[bytes, int, int]]" = queue.Queue(maxsize=1)
     title = ["PSP — connecting"]
@@ -1622,7 +1630,15 @@ def view(p: "Psp", half: bool, frames: int = 0) -> None:
 
     def wanted() -> tuple[int, int]:
         with lock:
-            keys = set(down)
+            keys = down | tapped
+            # let go and pressed again between two looks: the PSP must see the gap
+            again = keys & told & set(lifted)
+            keys -= again
+            tapped.clear()
+            tapped.update(again)
+            lifted.clear()
+            told.clear()
+            told.update(keys)
         mask = 0
         for k in keys:
             if k in VIEW_KEYS:
@@ -1634,9 +1650,27 @@ def view(p: "Psp", half: bool, frames: int = 0) -> None:
             analog = stick_value(str(sx)) | (stick_value(str(sy)) << 8) | (1 << 16)
         return mask, analog
 
+    def released(pressed: int) -> bool:
+        """wait for one of these buttons to be let go; False: they are held on"""
+        t = time.monotonic()
+        while not stop.is_set():
+            with lock:
+                now = 0
+                for k in down:
+                    if k in VIEW_KEYS and k not in lifted:
+                        now |= BUTTONS[VIEW_KEYS[k]]
+            took = time.monotonic() - t
+            if now & pressed != pressed and took >= VIEW_MIN_PRESS:
+                return True
+            if took >= VIEW_TAP:
+                return False
+            time.sleep(0.01)
+        return True
+
     def worker() -> None:
         sent = (0, 0)
         last = 0.0
+        fresh = 0           # pressed since the last frame, not let go yet
         frame_s = 0.5
         n, t0 = 0, time.monotonic()
         film: "pspvideo.Video | None" = None
@@ -1655,6 +1689,12 @@ def view(p: "Psp", half: bool, frames: int = 0) -> None:
 
         while not stop.is_set():
             try:
+                if not p.link:
+                    p.connect()
+                    with lock:
+                        tapped.clear()  # what was tapped while nothing answered
+                        lifted.clear()
+                        told.clear()
                 with lock:
                     h, home[0] = home[0], 0
                 if h:
@@ -1668,7 +1708,11 @@ def view(p: "Psp", half: bool, frames: int = 0) -> None:
                     # held button would be released and pressed again.
                     hold_ms = min(5000, max(1500, int(frame_s * 4000))) if held else 0
                     p.request(CMD_PAD, cur[0], hold_ms, cur[1])
+                    fresh = fresh & cur[0] | cur[0] & ~sent[0]
                     sent, last = cur, now
+                    if fresh and frame_s > VIEW_SLOW_FRAME and released(fresh):
+                        continue
+                fresh = 0
                 t = time.monotonic()
                 fr = (screen.grab(retry=False), screen.w, screen.h)
                 try:
@@ -1743,13 +1787,22 @@ def view(p: "Psp", half: bool, frames: int = 0) -> None:
             if k == "h" and is_down and k not in down:
                 home[0] = 1
             if is_down:
+                if k not in down and k in VIEW_KEYS:
+                    if time.monotonic() - lifted.get(k, 0.0) < 0.005:
+                        del lifted[k]       # X11 repeats a held key as release + press at once
+                    else:
+                        tapped.add(k)
                 down.add(k)
             else:
+                if k in down and k in VIEW_KEYS:
+                    lifted[k] = time.monotonic()
                 down.discard(k)
 
     def release_all(_ev: object = None) -> None:
         with lock:
             down.clear()
+            tapped.clear()
+            lifted.clear()
 
     def close() -> None:
         if stop.is_set():   # Esc and the close button together: destroy once

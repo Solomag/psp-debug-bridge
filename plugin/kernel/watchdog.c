@@ -25,7 +25,7 @@
 #define WATCH_PRIO    8     /* above any program's thread: none may starve the watch */
 #define SWITCH_FLAGS  (PSP_POWER_CB_POWER_SWITCH | PSP_POWER_CB_SUSPENDING | PSP_POWER_CB_STANDBY)
 
-static int s_watchdog, s_stay_awake;
+static int s_watchdog, s_stay_awake, s_disarm;
 static volatile unsigned int s_canary;
 /* hands off while the user puts it to sleep or switches it off: ticks left,
  * -1 = until the resume */
@@ -130,6 +130,11 @@ static int watch_thread(SceSize args, void *argp)
             s_watchdog = 0;
         }
     }
+    /* the instance before this one (the XMB) left both set, and nobody here keeps them quiet */
+    if (s_disarm && find_functions()) {
+        int a = set_alarm(0);
+        log_msg("watchdog: taken back for this program: alarm %X, watchdog %X", a, s_wdt(0));
+    }
     /* at once: a program may hang while it starts */
     if (s_watchdog) {
         armed = arm();
@@ -164,10 +169,12 @@ static int watch_thread(SceSize args, void *argp)
     return 0;
 }
 
-void watchdog_start(int watchdog, int stay_awake)
+/* disarm: the watchdog is set in pspdb.ini but must not run in this program */
+void watchdog_start(int watchdog, int stay_awake, int disarm)
 {
     s_watchdog = watchdog;
     s_stay_awake = stay_awake;
-    if (watchdog || stay_awake)
+    s_disarm = disarm && !watchdog;
+    if (watchdog || stay_awake || s_disarm)
         start_thread("pspdb_watch", watch_thread, WATCH_PRIO);
 }

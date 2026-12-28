@@ -69,7 +69,7 @@ static int copy_checked(const char *src, const char *dst)
         }
     }
     sceIoClose(in);
-    if (bad || total == 0) { sceIoRemove(dst); return -1; }
+    if (bad) { sceIoRemove(dst); return -1; }     /* an empty old list is a list too */
     return total;
 }
 

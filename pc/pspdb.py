@@ -149,7 +149,7 @@ USB_ERRORS = {-1: "bad mode", -2: "storage mode works in the XMB only (quit the 
               -5: "the XMB's USB Connection or the Camera app has the port: leave it on the PSP first",
               -6: "PSPLink has the USB port (pspdb uses its connection)"}
 ERR_BUSY, ERR_STORAGE, ERR_PROTECTED = -20, -21, -22
-PC_VERSION = "2.12.1"     # the plugin version this tool was released with (tools/package.sh checks it)
+PC_VERSION = "2.12.2"     # the plugin version this tool was released with (tools/package.sh checks it)
 USB_VID, USB_PID = 0x054C, 0x01CE
 USB_EP_IN, USB_EP_OUT, USB_PACKET = 0x81, 0x02, 64
 USB_REQ_RESET, USB_RESET_ACK = 1, -30
@@ -157,6 +157,7 @@ USB_WRITE_PIECE = 64 * 1024
 PSPLINK_BASE = 10000              # usbhostfs_pc's default base port (its -b); pspsh is on the base
 PSPLINK_CHANNEL = 7               # usbhostfs_pc: channel N is TCP port base + N
 PUT_ACK = -31
+SLOW_WIFI = 50 * 1024             # bytes/s: the slowest upload over Wi-Fi a PUT still waits for
 # PSPLink: the PSP keeps what the PC sends in a 4 KB buffer and drops what does not fit,
 # so a file goes in windows, each acknowledged; this many bytes at most are unacknowledged
 PUT_WINDOW, PUT_INFLIGHT = 1016, 3048
@@ -235,9 +236,11 @@ def parse_buttons(spec: str) -> int:
 def load_state() -> dict:
     for path in (STATE_FILE, OLD_STATE_FILE):
         try:
-            return json.loads(path.read_text(encoding="utf-8"))
+            st = json.loads(path.read_text(encoding="utf-8"))
         except (OSError, ValueError):
             continue
+        if isinstance(st, dict):
+            return st
     return {}
 
 
@@ -248,10 +251,16 @@ def save_state(key: str, value: object) -> None:
             st.pop(key, None)
         else:
             st[key] = value
+        # renamed into place: another pspdb never reads half a file
+        tmp = STATE_FILE.with_name(f"{STATE_FILE.name}.{os.getpid()}.tmp")
         try:
-            STATE_FILE.write_text(json.dumps(st), encoding="utf-8")
+            tmp.write_text(json.dumps(st), encoding="utf-8")
+            os.replace(tmp, STATE_FILE)
         except OSError:
-            pass
+            try:
+                tmp.unlink()
+            except OSError:
+                pass
 
 
 def save_ip(ip: str) -> None:
@@ -788,19 +797,29 @@ class Psp:
             self.close()
         if not self.link:
             self.connect()
-        assert self.link
+        link = self.link
+        assert link
+        # Windows: sendall returns before the bytes are gone, so the reply's timeout covers the upload too
+        upload = cmd == CMD_PUTFILE and isinstance(link, TcpLink)
+        if upload:
+            link.sock.settimeout(40 + b / SLOW_WIFI)
         try:
-            self.link.send(struct.pack("<5I", REQ_MAGIC, cmd, a, b, c) + extra)
-        except (OSError, PspError):
-            self.close()        # half a request is out: this stream is out of step now
-            raise
-        try:
-            st, data = self._reply()
-        except (OSError, PspError):
-            self.close()        # a reply left half read would answer the next request
-            raise
+            try:
+                link.send(struct.pack("<5I", REQ_MAGIC, cmd, a, b, c) + extra)
+            except (OSError, PspError):
+                self.close()        # half a request is out: this stream is out of step now
+                raise
+            try:
+                st, data = self._reply()
+            except (OSError, PspError) as e:
+                self.close()        # a reply left half read would answer the next request
+                e.sent = True       # the whole request went: the PSP may have acted on it
+                raise
+            finally:
+                self.last_io = time.monotonic()
         finally:
-            self.last_io = time.monotonic()
+            if upload and self.link is link:
+                link.sock.settimeout(40)
         if st == ERR_BUSY:
             raise PspError("the PSP is busy with a command from the other link (USB or Wi-Fi); try again")
         if st == ERR_PROTECTED:
@@ -997,7 +1016,7 @@ class Psp:
         return flips / sec, flips, vblanks, sec
 
     def load(self, path: str, stop: bool) -> int:
-        enc = path.encode()
+        enc = encoded(path)
         st, _ = self.request(CMD_LOAD, len(enc), LOAD_STOP if stop else LOAD_START, extra=enc)
         if st < 0:
             code = st if st > -100 else st & 0xFFFFFFFF
@@ -1013,7 +1032,7 @@ class Psp:
         return path
 
     def get_file(self, path: str) -> bytes:
-        enc = path.encode()
+        enc = encoded(path)
         for attempt in range(3):
             try:
                 st, data = self.request(CMD_GETFILE, len(enc), extra=enc)
@@ -1030,12 +1049,12 @@ class Psp:
         return data
 
     def put_file(self, data: bytes, path: str, verify: bool = True) -> None:
+        enc = encoded(path)
         if not self.link:
             self.connect()
         if isinstance(self.link, PspLinkLink):
             st = self._put_host0(data, path) if self._find_host0() else self._put_acked(data, path)
         else:
-            enc = path.encode()
             st, _ = self.request(CMD_PUTFILE, len(enc), len(data), extra=enc + data)
         if st != len(data):
             raise PspError(f"write failed {path}: {st & 0xFFFFFFFF:#x}")
@@ -1133,7 +1152,7 @@ class Psp:
 
     def list_dir(self, path: str) -> list[tuple[bool, int, str]]:
         """[(is_dir, size, name)]"""
-        enc = path.encode()
+        enc = encoded(path)
         st, data = self.request(CMD_LIST, len(enc), extra=enc)
         if st < 0:
             raise PspError(f"cannot list {path}: {st & 0xFFFFFFFF:#x}")
@@ -1151,7 +1170,7 @@ class Psp:
         cur = dev + ":"
         for part in [x for x in rest.split("/") if x]:
             cur += "/" + part
-            enc = cur.encode()
+            enc = encoded(cur)
             st, _ = self.request(CMD_MKDIR, len(enc), extra=enc)
             if st < 0:
                 raise PspError(f"cannot create {cur}: {st & 0xFFFFFFFF:#x}")
@@ -1208,14 +1227,14 @@ class Psp:
         else:
             raise PspError("run: only .iso/.cso or a homebrew EBOOT.PBP under PSP/GAME"
                            " (PS1 and PSN EBOOTs are not supported)")
-        enc = path.encode()
+        enc = encoded(path)
         st, _ = self.request(CMD_RUN, len(enc), kind, extra=enc)
         if st < 0:
             raise PspError(f"cannot start {path}: {st & 0xFFFFFFFF:#x}"
                            + (" (no such file)" if st & 0xFFFFFFFF == 0x80010002 else ""))
 
     def delete(self, path: str) -> None:
-        enc = path.encode()
+        enc = encoded(path)
         st, _ = self.request(CMD_DELETE, len(enc), extra=enc)
         if st < 0:
             raise PspError(f"cannot delete {path}: {st & 0xFFFFFFFF:#x}")
@@ -1229,6 +1248,15 @@ class Psp:
             raise
         if st < 0:
             raise PspError(f"input failed: {st}")
+
+
+def encoded(path: str) -> bytes:
+    """a PSP path as sent; a longer one than the plugin takes would make it drop the link"""
+    pspfiles = sibling("pspfiles")
+    try:
+        return pspfiles.encoded(path)
+    except pspfiles.Error as e:
+        raise PspError(str(e)) from None
 
 
 def ark_lines(text: str) -> list[tuple[int, list[str]]]:
@@ -1275,7 +1303,11 @@ def ark_cmd(p: "Psp", path: str, args: list[str]) -> None:
         raise PspError("that switches off pspdb itself: no remote access after a reboot "
                        "(add the word force if you mean it)")
     if new != text:
-        p.put_file(new.encode("utf-8", "surrogateescape"), path)
+        pspfiles = sibling("pspfiles")
+        try:
+            pspfiles.put_whole(p, new.encode("utf-8", "surrogateescape"), path)
+        except pspfiles.Error as e:
+            raise PspError(str(e))
     for line in changed:
         print(line)
     print("takes effect after `pspdb reboot`")
@@ -1593,6 +1625,16 @@ VIEW_STICK = {"i": (0, -1), "k": (0, 1), "j": (-1, 0), "l": (1, 0)}
 VIEW_HELP = "arrows, Z=✕ X=○ A=□ S=△ Q=L W=R Space=START V=SELECT IJKL=stick H=HOME F9=record Esc=quit"
 
 
+def view_key(keysym: str, keycode: int) -> str:
+    """The key's name as VIEW_KEYS has it. In a non-Latin layout (Russian...) letters come with
+    other names: then the physical key counts (Windows: keycode = the Latin capital's code)."""
+    k = keysym.lower()
+    known = k in VIEW_KEYS or k in VIEW_STICK or k in ("escape", "f9", "h")
+    if not known and os.name == "nt" and ord("A") <= keycode <= ord("Z"):
+        return chr(keycode).lower()
+    return k
+
+
 def ppm(rgb: bytes, w: int, h: int) -> bytes:
     return b"P6 %d %d 255\n" % (w, h) + rgb
 
@@ -1777,7 +1819,7 @@ def view(p: "Psp", half: bool, frames: int = 0) -> None:
         root.after(15, poll)
 
     def key(ev: "tk.Event", is_down: bool) -> None:
-        k = ev.keysym.lower()
+        k = view_key(ev.keysym, ev.keycode)
         if k == "escape":
             close()
             return
@@ -2010,9 +2052,12 @@ def scan_cmd(p: "Psp", args: list[str]) -> None:
                           file=sys.stderr)
                 scan.refine(p.peek, op, value)
         if op not in ("list", "undo"):
+            # the new state is written in full first: stopped at any point, there is still a scan file
+            new = Path(SCAN_FILE + ".new")
+            scan.save(new)
             if path.is_file():
-                os.replace(path, undo)
-            scan.save(path)
+                sibling("pspfiles").write_local(undo, path.read_bytes())
+            os.replace(new, path)
         show = 20
         if op == "list" and rest:
             if len(rest) > 1 or not rest[0].isdigit():
@@ -2080,24 +2125,34 @@ def cheat_db_backup(p: "Psp", db: str, size: int) -> None:
     folder, name = db.rsplit("/", 1)
     have = [e for e in p.list_dir(folder + "/") if e[2].lower() == name.lower() + ".bak"]
     if have:
-        # cut short by a power loss: not something to rely on (our own codes add very little)
-        if size - have[0][1] > 64 * 1024:
+        # 2.12.1 and older copied straight to .bak, so a power loss could cut it short. It is smaller
+        # than the database by our own codes only, which add very little
+        if size - have[0][1] > min(64 * 1024, max(size // 2, 4096)):
             raise PspError(f"cheat --db: {db}.bak is much smaller than {db}; check it, "
                            "then delete or rename it")
         return
-    src, dst = db.encode(), (db + ".bak").encode()
-    done = False
+    pspfiles = sibling("pspfiles")
+    bak = db + ".bak"
     try:
-        st, _ = p.request(CMD_COPY, len(src), len(dst), extra=src + dst)
-        if st != size:
-            raise PspError(f"cheat --db: cannot back up {db}: {st & 0xFFFFFFFF:#x} (is the card full?)")
-        done = True
-    finally:
-        if not done:                     # a half-made copy would pass for the backup next time
-            try:
-                p.delete(db + ".bak")
-            except (OSError, PspError):
-                print(f"note: delete {db}.bak by hand, it is not complete", file=sys.stderr)
+        # copied under another name first: a .bak that exists is then a whole one
+        part = bak + ".tmp" if pspfiles.supported(p) else bak
+        src, dst = encoded(db), encoded(part)
+        done = False
+        try:
+            st, _ = p.request(CMD_COPY, len(src), len(dst), extra=src + dst)
+            if st != size:
+                raise PspError(f"cheat --db: cannot back up {db}: {st & 0xFFFFFFFF:#x} (is the card full?)")
+            if part != bak:
+                pspfiles.rename(p, part, bak)
+            done = True
+        finally:
+            if not done:                     # a half-made copy would pass for the backup next time
+                try:
+                    p.delete(part)
+                except (OSError, PspError):
+                    print(f"note: delete {part} by hand, it is not complete", file=sys.stderr)
+    except pspfiles.Error as e:
+        raise PspError(str(e))
 
 
 def cheat_db_add(p: "Psp", db: str, lines: list[str]) -> None:
@@ -2117,10 +2172,11 @@ def cheat_db_add(p: "Psp", db: str, lines: list[str]) -> None:
             raise PspError("cheat --db: give the path as ms0:/folder/file")
         old = p.get_file(db)
         cheat_db_backup(p, db, len(old))
+        pspfiles = sibling("pspfiles")
         try:
-            p.put_file(pspscan.db_add(old, game, lines), db)
-        except (OSError, PspError) as e:
-            raise PspError(f"{e}; {db} may be damaged, the original is {db}.bak")
+            pspfiles.put_whole(p, pspscan.db_add(old, game, lines), db)
+        except (OSError, PspError, pspfiles.Error) as e:
+            raise PspError(f"{e}; the original database is in {db}.bak")
     print(f"added to {db} under {pspscan.db_id(game)}")
 
 
@@ -2318,9 +2374,18 @@ def command(p: "Psp", cmd: str, args: list[str], ms: int) -> int:
     elif cmd == "get":
         if not args:
             raise PspError("usage: pspdb get PSP_PATH [file]")
+        name = args[1] if len(args) > 1 else args[0].rsplit("/", 1)[-1]
+        if not name or name.endswith(":"):
+            raise PspError(f"get: {args[0]!r} names no file; give a file (get copies one file, not a folder)")
+        out = Path(name)
         data = p.get_file(args[0])
-        out = Path(args[1]) if len(args) > 1 else Path(args[0].rsplit("/", 1)[-1])
-        out.write_bytes(data)
+        try:
+            if out.exists() and not out.is_file():      # a device (NUL); a folder is refused here
+                out.write_bytes(data)
+            else:
+                sibling("pspfiles").write_local(out, data)
+        except OSError as e:
+            raise PspError(f"cannot write {out}: {e}")
         print(f"{out} ({len(data)} bytes)")
     elif cmd == "put":
         if len(args) != 2:
@@ -2413,8 +2478,9 @@ def command(p: "Psp", cmd: str, args: list[str], ms: int) -> int:
             folder = folder or "ms0:"
             if "*" in pattern or "?" in pattern:
                 import fnmatch
+                mask = pattern.lower().replace("[", "[[]")     # [EU] is part of the name, not a set
                 names = [n for d, _s, n in p.list_dir(folder + "/")
-                         if not d and fnmatch.fnmatch(n.lower(), pattern.lower())]
+                         if not d and fnmatch.fnmatch(n.lower(), mask)]
                 if not names:
                     print(f"{spec}: nothing matches")
                 targets = [f"{folder}/{n}" for n in names]
@@ -2470,7 +2536,9 @@ def command(p: "Psp", cmd: str, args: list[str], ms: int) -> int:
             st = p.trace_cmd(TRACE_START, int(args[1]) if len(args) > 1 else 0)
             why = {-1: "plugin older than 2.7?", -2: "no kernel memory for the buffer",
                    -3: "no functions could be hooked"}.get(st, "")
-            print(f"recording, {st} functions hooked" if st > 0 else f"trace start failed: {st} ({why})")
+            if st <= 0:
+                raise PspError(f"trace start failed: {st} ({why})")
+            print(f"recording, {st} functions hooked")
         elif op == "stop":
             p.trace_cmd(TRACE_STOP)
             print("stopped")
@@ -2520,14 +2588,20 @@ def command(p: "Psp", cmd: str, args: list[str], ms: int) -> int:
         video(p, Path(rest[0]), seconds, half)
     elif cmd == "home":
         st, _ = p.request(CMD_HOME)
-        print("ok" if st >= 0 else f"home not available ({st})")
+        if st < 0:
+            raise PspError(f"home not available ({st})")
+        print("ok")
     elif cmd == "exit":
         # the game (and our server in it) usually goes away before replying
         try:
             st, _ = p.request(CMD_EXIT)
-        except (OSError, PspError):
+        except (OSError, PspError) as e:
+            if not getattr(e, "sent", False):       # the PSP was never asked
+                raise PspError(f"exit not sent: {e}")
             st = 0
-        print("ok, back in the XMB in ~1.5 min" if st >= 0 else f"exit failed ({st}); in the XMB already?")
+        if st < 0:
+            raise PspError(f"exit failed ({st}); in the XMB already?")
+        print("ok, back in the XMB in ~1.5 min")
     elif cmd == "fps":
         if len(args) > 1:
             raise PspError("usage: pspdb fps [SECONDS]")
@@ -2588,6 +2662,7 @@ def wait_cmd(p: "Psp", limit: float) -> None:
             time.sleep(0.5)
         p.left_at = None
         save_state("left_at", None)
+    misses = 0          # tries over Wi-Fi that found nothing at p.ip
     while True:
         if p.want == "psplink" or (p.want == "auto" and psplink_up()):
             try:
@@ -2607,12 +2682,14 @@ def wait_cmd(p: "Psp", limit: float) -> None:
             except PspError:
                 pass                           # on the bus, not serving yet
         if p.want in ("wifi", "auto"):
-            if not p.ip:                       # no address known yet: look on the LAN
+            # no address known yet, or the known one stays silent (DHCP gave the PSP another): look on the LAN
+            if not p.ip or (not p.explicit and misses % 5 == 4):
                 hits = discover(1.0)
                 if hits:
                     p.ip = hits[0][0]
             if _tcp_up(p):
                 break
+            misses += 1
         if time.monotonic() - t > limit:
             raise PspError(f"no answer in {limit:.0f} s")
         time.sleep(1)
@@ -2675,6 +2752,12 @@ def main(argv: list[str]) -> int:
     except PspError as e:
         print(f"error: {e}", file=sys.stderr)
         return 1
+    except UnicodeError as e:               # a file that is not text: not the arguments' fault
+        print(f"error: {e}", file=sys.stderr)
+        return 1
+    except ValueError as e:                 # int("x") and the like
+        print(f"error: bad argument to {o.cmd}: {e} (usage: pspdb -h)", file=sys.stderr)
+        return 2
     finally:
         p.close()
     return 0

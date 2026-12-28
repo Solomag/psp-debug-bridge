@@ -2,6 +2,22 @@
 
 Full release notes are on the [Releases](../../releases) page. Updating: copy `SEPLUGINS/pspdb/` over the old one (keep your own `pspdb.ini`) and reboot the PSP; take `pc/` from the same release.
 
+## 2.12.2
+Fixes found in a review of the whole code. Update both the plugin and `pc/`.
+- Sending a file over one that is already on the PSP (`put`, `copy`, `settings on|off`, `cheat --db`, and the same from older tools and the Android app) no longer empties the old file first. The new content goes to `NAME.pspdb-new` and takes the name once it is whole; a transfer that breaks leaves the old file as it was, and no half-written file where there was none. `rename` over an existing file moves the old one aside (`NAME.pspdb-old`) until the new one has the name. Replacing a file therefore needs free space for both copies.
+- `put` of a big file over Wi-Fi no longer fails after 40 seconds: the time allowed grows with the size.
+- `watchdog=1` now stays off in programs that write the PSP's flash (the system update, ARK's loader and cIPL installers, ChronoSwitch, Infinity, recovery and Despertar tools) and in programs of the `exclude` list: switching the PSP off in the middle of such a write could leave it unable to start.
+- `pspdb.log` past 32 KB is kept as `pspdb.old.log` instead of being emptied.
+- `pspdb.ini` was read only up to 4095 bytes (the shipped file with a few lines added comes close); now 8 KB, and a longer file is noted in the log.
+- A changed `PLUGINS.TXT` whose previous list was empty could not be taken back after a failed boot.
+- A folder that fails to read half-way (a bad card) no longer looks like a shorter folder to `ls`, `pull` and `saves`: the command fails.
+- `get` of a file of 2 GB or more is refused instead of sending a broken size.
+- `pspdb exit` no longer prints `ok` when nothing was sent; `home` and `trace start` return an error code when refused; `wait` looks for the PSP again when its address changed; `rm` takes names with `[` literally; a path too long for the plugin is refused on the PC with a clear message; `pspdb.json` and the scan file are written whole or not at all; a bad number in a command is a short message, not a traceback; `get` writes to a temporary name first; the keys of `view` work in any keyboard layout.
+- A button press sent while a game reads the buttons could be seen as let go for an instant.
+- The trace leaves alone a function whose second instruction is a jump.
+- Setup program: the message after the first change was cut off at "Restart".
+- The tests run in CI.
+
 ## 2.12.1
 - Fix: `pspdb view` stretched a short press to the end of the frame being sent. With slow frames (full size in a busy game) that made a long press of every tap: Shattered Pixel Dungeon, which drops a click held for 0.5 s, did not react. The release now goes before the next frame, and a tap shorter than a frame is no longer lost. Update `pc/`; the plugin only has a new version number.
 

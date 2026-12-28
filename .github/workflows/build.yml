@@ -9,15 +9,21 @@ on:
   pull_request:
   workflow_dispatch:
 
+permissions:
+  contents: read
+
 jobs:
   build:
     runs-on: ubuntu-latest
     container: pspdev/pspdev:v20261203    # sets PSPDEV=/usr/local/pspdev; has bash, make, git
     steps:
       - name: Tools
-        run: apk add --no-cache zip
+        run: apk add --no-cache zip python3
 
       - uses: actions/checkout@v7
+
+      - name: Test the PC tool
+        run: python3 -m unittest discover -s tests
 
       - name: Build
         run: ./build.sh

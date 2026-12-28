@@ -152,7 +152,7 @@ static int parse_int(const char *s)
 
 static void read_config(void)
 {
-    static char buf[4096];   /* the shipped ini is ~1.4 KB with comments */
+    static char buf[8192];   /* the shipped ini is ~3.6 KB with comments */
     char path[MAX_PATH_LEN + 16];
     strcpy(path, g_dir);
     strcat(path, "pspdb.ini");
@@ -163,6 +163,8 @@ static void read_config(void)
     sceIoClose(fd);
     if (n <= 0)
         return;
+    if (n == (int)sizeof(buf) - 1)
+        log_msg("pspdb.ini is longer than %d bytes: the settings past that are not read", n);
     buf[n] = 0;
     char *line = buf;
     while (line && *line) {
@@ -782,8 +784,10 @@ int rcInput(unsigned int buttons, unsigned int ms, unsigned int analog)
     int k1 = pspSdkSetK1(0);
     if (ms > RC_MAX_HOLD_MS)
         ms = RC_MAX_HOLD_MS;
-    unsigned int prev = remote_now();
     buttons &= REMOTE_MASK;
+    /* in one piece: a read of the buttons in between would see them let go for a moment */
+    int intr = sceKernelCpuSuspendIntr();
+    unsigned int prev = remote_now();
     r_active = 0;
     r_buttons = buttons;
     r_lx = analog & 0xFF;
@@ -793,6 +797,7 @@ int rcInput(unsigned int buttons, unsigned int ms, unsigned int analog)
     r_break |= prev & ~buttons;
     r_deadline = sceKernelGetSystemTimeLow() + ms * 1000;
     r_active = ms > 0;
+    sceKernelCpuResumeIntr(intr);
     emulate_buttons(buttons, ms);
     scePowerTick(PSP_POWER_TICK_ALL);
     pspSdkSetK1(k1);
@@ -2125,8 +2130,15 @@ int module_start(SceSize args, void *argp)
         SceOff sz = sceIoLseek(fd, 0, PSP_SEEK_END);
         sceIoClose(fd);
         if (sz > 32 * 1024) {
-            fd = sceIoOpen(g_log, PSP_O_WRONLY | PSP_O_TRUNC, 0777);
-            if (fd >= 0) sceIoClose(fd);
+            /* the full one is kept as pspdb.old.log: what led to a hang is often just before the cut */
+            static char old[MAX_PATH_LEN + 16];
+            strcpy(old, g_dir);
+            strcat(old, "pspdb.old.log");
+            sceIoRemove(old);
+            if (sceIoRename(g_log, old) < 0) {
+                fd = sceIoOpen(g_log, PSP_O_WRONLY | PSP_O_TRUNC, 0777);
+                if (fd >= 0) sceIoClose(fd);
+            }
         }
     }
     log_msg("=== %s %s ===", RC_PRODUCT, RC_VERSION);
@@ -2145,7 +2157,27 @@ int module_start(SceSize args, void *argp)
     if (cfg.trace && sceKernelInitApitype() < 0x200)    /* games and homebrew, not the XMB */
         trace_boot(cfg.trace_kb);
     crash_init(cfg.crash_log);
-    watchdog_start(cfg.watchdog, cfg.stay_awake);
+    {
+        /*
+         * No watchdog in a program that writes the PSP's flash (firmware and CFW
+         * installers, the system update), nor in one of the exclude list: switching
+         * the PSP off in the middle of such a write could leave it unable to start.
+         */
+        static const char *const flashers[] = { "/UPDATE/", "ARK_LOADER", "ARK_CIPL", "ARK_FULL", "FASTERARK", "/CIPL", "CIPL_",
+            "FLASHER", "CHRONOSWITCH", "INFINITY", "DOWNGRADE", "RECOVERY", "DESPERTAR", "PANDORA", "PROUPDATE", 0 };
+        const char *file = sceKernelInitApitype() < 0x200 ? sceKernelInitFileName() : NULL;
+        int wd = cfg.watchdog, i;
+        if (wd && file) {
+            int off = is_excluded(file);
+            for (i = 0; !off && flashers[i]; i++)
+                off = contains_ci(file, flashers[i], strlen(flashers[i]));
+            if (off) {
+                wd = 0;
+                log_msg("watchdog: off in this program (it may write the flash, or is in the exclude list)");
+            }
+        }
+        watchdog_start(wd, cfg.stay_awake, cfg.watchdog && !wd);
+    }
     if (sceKernelInitApitype() < 0x200 && is_homebrew() && cfg.enabled_hbw && cfg.hbw_reserve_kb > 0) {
         const char *file = sceKernelInitFileName();
         int part = (cfg.partition <= 0 || cfg.partition == 5) ? PSP_MEMORY_PARTITION_USER : cfg.partition;

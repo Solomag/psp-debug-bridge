@@ -976,7 +976,10 @@ static int hook(const char *mod, const char *lib, u32 nid, void *repl, void **or
     if (s_npatch >= HOOKS_MAX)
         return 0;
     u32 *p = (u32 *)f, *t = s_tramp[s_npatch];
-    if (pc_relative(p[0]) || pc_relative(p[1])) {
+    /* a jump as the second instruction would get our `j f + 8` for its delay slot */
+    u32 op1 = p[1] >> 26;
+    int jump1 = op1 == 2 || op1 == 3 || (op1 == 0 && ((p[1] & 0x3F) == 8 || (p[1] & 0x3F) == 9));
+    if (pc_relative(p[0]) || pc_relative(p[1]) || jump1) {
         log_msg("trace: %s %X starts with a branch (%X %X), not hooked", lib, nid, p[0], p[1]);
         return 0;
     }

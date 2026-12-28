@@ -28,8 +28,22 @@ static int cmd_rename(const rc_req *q)
             if (y >= 'A' && y <= 'Z') y += 32;
             same = x == y;
         } while (same && src[i++]);
-        if (q->c == 1 && !same) sceIoRemove(dst);
-        r = sceIoRename(src, dst);
+        cmd_fmt(g_put_old, sizeof(g_put_old), "%s%s", dst, PUT_OLD);
+        /* (not when the source is that name itself: a file left by a power loss being put back) */
+        if (q->c == 1 && !same && strcmp(src, g_put_old) && cmd_is_file(dst)) {
+            /* the old one steps aside under a name of its own and goes only when the new
+             * one has its name: power lost on the way leaves one of the two to find */
+            sceIoRemove(g_put_old);
+            r = sceIoRename(dst, g_put_old);
+            if (r >= 0) {
+                r = sceIoRename(src, dst);
+                if (r < 0) sceIoRename(g_put_old, dst);
+                else sceIoRemove(g_put_old);
+            }
+        } else {
+            if (q->c == 1 && !same) sceIoRemove(dst);
+            r = sceIoRename(src, dst);
+        }
     }
     cmd_log("rename %s -> %s: %08X", src, dst, r);
     return send_resp(r < 0 ? r : 0, 0);

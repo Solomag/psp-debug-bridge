@@ -122,7 +122,12 @@ static int cmd_getfile(const rc_req *q)
     if (recv_path(q, path, sizeof(path)) < 0) return -1;
     SceUID fd = sceIoOpen(path, PSP_O_RDONLY, 0);
     if (fd < 0) return send_resp(fd, 0);
-    int size = (int)sceIoLseek(fd, 0, PSP_SEEK_END);
+    SceOff whole = sceIoLseek(fd, 0, PSP_SEEK_END);
+    if (whole > 0x7FFFFFFF) {           /* the status is the size, and a signed one */
+        sceIoClose(fd);
+        return send_resp(RC_ERR_TOO_BIG, 0);
+    }
+    int size = (int)whole;
     sceIoLseek(fd, 0, PSP_SEEK_SET);
     int ok = send_resp(size, RC_LEN_CHUNKED) == 0;
     int n;
@@ -131,6 +136,54 @@ static int cmd_getfile(const rc_req *q)
     sceIoClose(fd);
     if (ok) ok = send_chunk(NULL, 0) == 0;
     return ok ? 0 : -1;
+}
+
+/*
+ * A file that is there is not cut off while its new content comes in (PUT, COPY): that
+ * goes to a name of its own and takes the old file's place once it is whole. A transfer
+ * that fails leaves the old file as it was, and nothing where there was none.
+ */
+#define PUT_NEW ".pspdb-new"
+#define PUT_OLD ".pspdb-old"
+static char g_put_new[CMD_PATH_MAX + 12], g_put_old[CMD_PATH_MAX + 12];
+
+static int cmd_is_file(const char *path)
+{
+    SceIoStat st;
+    memset(&st, 0, sizeof(st));
+    return sceIoGetstat(path, &st) >= 0 && !FIO_S_ISDIR(st.st_mode);
+}
+
+static SceUID put_open(const char *path)
+{
+    g_put_new[0] = 0;
+    if (cmd_is_file(path)) {
+        cmd_fmt(g_put_new, sizeof(g_put_new), "%s%s", path, PUT_NEW);
+    }
+    return sceIoOpen(g_put_new[0] ? g_put_new : path, PSP_O_WRONLY | PSP_O_CREAT | PSP_O_TRUNC, 0777);
+}
+
+/* after the file is closed. whole: it gets the name (0, or < 0 and the old file is back);
+ * not whole: what came is removed */
+static int put_done(const char *path, int whole)
+{
+    int r;
+    if (rcStatus() & RC_STATUS_STORAGE) return RC_ERR_STORAGE;  /* the stick is the PC's: nothing to do now */
+    if (!whole) {
+        sceIoRemove(g_put_new[0] ? g_put_new : path);
+        return 0;
+    }
+    if (!g_put_new[0]) return 0;
+    cmd_fmt(g_put_old, sizeof(g_put_old), "%s%s", path, PUT_OLD);
+    sceIoRemove(g_put_old);
+    r = sceIoRename(path, g_put_old);
+    if (r >= 0) {
+        r = sceIoRename(g_put_new, path);
+        if (r < 0) sceIoRename(g_put_old, path);
+        else sceIoRemove(g_put_old);
+    }
+    if (r < 0) sceIoRemove(g_put_new);
+    return r;
 }
 
 /* PUT: b = size; the bytes follow the path; status = bytes written.
@@ -148,21 +201,24 @@ static int cmd_putfile(const rc_req *q)
     unsigned int win = q->c, got = 0, left = q->b;
     int fill = 0, written = 0;
     if (recv_path(q, path, sizeof(path)) < 0) return -1;
-    SceUID fd = flash_path(path) ? (SceUID)RC_ERR_PROTECTED : sceIoOpen(path, PSP_O_WRONLY | PSP_O_CREAT | PSP_O_TRUNC, 0777);
+    SceUID fd = flash_path(path) ? (SceUID)RC_ERR_PROTECTED : put_open(path);
     if (win) {
         if (fd < 0) return send_resp(fd, 0);    /* refused: no data comes */
-        if (put_ack(0) < 0) { sceIoClose(fd); return -1; }
+        if (put_ack(0) < 0) { sceIoClose(fd); put_done(path, 0); return -1; }
     }
     while (left) {
         int n = left > (unsigned)(CMD_IO_CHUNK - fill) ? CMD_IO_CHUNK - fill : (int)left;
         if (win && (unsigned)n > win - got % win) n = win - got % win;
-        if (tx_recv(buf + fill, n, 30000) < 0) { if (fd >= 0) sceIoClose(fd); return -1; }
+        if (tx_recv(buf + fill, n, 30000) < 0) {
+            if (fd >= 0) { sceIoClose(fd); put_done(path, 0); }
+            return -1;
+        }
         fill += n;
         got += n;
         left -= n;
         /* acknowledged before the write: the PC sends on meanwhile */
         if (win && (got % win == 0 || !left) && put_ack(got) < 0) {
-            if (fd >= 0) sceIoClose(fd);
+            if (fd >= 0) { sceIoClose(fd); put_done(path, 0); }
             return -1;
         }
         if (fill == CMD_IO_CHUNK || !left) {
@@ -175,9 +231,10 @@ static int cmd_putfile(const rc_req *q)
         }
     }
     if (fd < 0) return send_resp(fd, 0);
-    sceIoClose(fd);
-    cmd_log("put %s: %d bytes", path, written);
-    return send_resp(written == (int)q->b ? written : -4, 0);
+    int whole = sceIoClose(fd) >= 0 && written == (int)q->b;
+    int r = put_done(path, whole);
+    cmd_log("put %s: %d bytes, %08X", path, written, r);
+    return send_resp(r < 0 ? r : whole ? written : -4, 0);
 }
 
 /* COPY: a = source path length, b = target path length (PSPLink: host0: to the Memory Stick) */
@@ -192,7 +249,7 @@ static int cmd_copy(const rc_req *q)
     if (flash_path(dst)) return send_resp(RC_ERR_PROTECTED, 0);
     SceUID in = sceIoOpen(src, PSP_O_RDONLY, 0);
     if (in < 0) return send_resp(in, 0);
-    SceUID out = sceIoOpen(dst, PSP_O_WRONLY | PSP_O_CREAT | PSP_O_TRUNC, 0777);
+    SceUID out = put_open(dst);
     if (out < 0) { sceIoClose(in); return send_resp(out, 0); }
     int n, total = 0, err = 0;
     while ((n = sceIoRead(in, buf, CMD_IO_CHUNK)) > 0) {
@@ -204,7 +261,11 @@ static int cmd_copy(const rc_req *q)
     }
     if (n < 0) err = n;
     sceIoClose(in);
-    sceIoClose(out);
+    if (sceIoClose(out) < 0 && !err) err = -4;
+    if (err != RC_ERR_STORAGE) {
+        int r = put_done(dst, !err);
+        if (r < 0 && !err) err = r;
+    }
     cmd_log("copy %s -> %s: %d bytes, %08X", src, dst, total, err);
     return send_resp(err ? err : total, 0);
 }
@@ -235,7 +296,15 @@ static int cmd_list(const rc_req *q)
     int ok = send_resp(0, RC_LEN_CHUNKED) == 0;
     for (;;) {
         memset(&g_dent, 0, sizeof(g_dent));
-        if (!ok || sceIoDread(d, &g_dent) <= 0) break;
+        if (!ok) break;
+        int more = sceIoDread(d, &g_dent);
+        if (more < 0) {
+            /* the list cannot carry an error, and a short one must not pass for the whole
+             * folder (a backup is made from it): the client is dropped instead */
+            cmd_log("list %s: read %08X", path, more);
+            ok = 0;
+        }
+        if (more <= 0) break;
         if (!strcmp(g_dent.d_name, ".") || !strcmp(g_dent.d_name, "..")) continue;
         int n = cmd_fmt(line, sizeof(line), "%c %u %s\n", FIO_S_ISDIR(g_dent.d_stat.st_mode) ? 'D' : 'F',
                         (unsigned)g_dent.d_stat.st_size, g_dent.d_name);

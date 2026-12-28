@@ -13,7 +13,7 @@
 #ifndef RC_PROTOCOL_H
 #define RC_PROTOCOL_H
 
-#define RC_VERSION      "2.12.1"
+#define RC_VERSION      "2.12.2"
 #define RC_PRODUCT      "PSP Debug Bridge"
 
 /* rcNetLoad: the program loaded network modules while we were loading them; still loading after 10 s
@@ -223,6 +223,8 @@ typedef struct {
 #define RC_ERR_STORAGE      (-21)
 /* a write to the PSP's own flash (flash0: flash1: ...) refused: no setting turns this off */
 #define RC_ERR_PROTECTED    (-22)
+/* GET of a file of 2 GB or more: its size does not fit the status (the system's "file too large") */
+#define RC_ERR_TOO_BIG      ((int)0x8001001B)
 
 /*
  * USB: vendor-specific interface 0, bulk IN 0x81, bulk OUT 0x02. The PC needs

@@ -82,7 +82,7 @@ static void log_msg(const char *f, ...)
 
 static void read_config(void)
 {
-    static char buf[4096];   /* the shipped ini is ~1.4 KB with comments */
+    static char buf[8192];   /* the shipped ini is ~3.6 KB with comments */
     char path[160];
     snprintf(path, sizeof(path), "%spspdb.ini", g_dir);
     SceUID fd = sceIoOpen(path, PSP_O_RDONLY, 0);
@@ -90,6 +90,8 @@ static void read_config(void)
     int n = sceIoRead(fd, buf, sizeof(buf) - 1);
     sceIoClose(fd);
     if (n <= 0) return;
+    if (n == (int)sizeof(buf) - 1)
+        log_msg("pspdb.ini is longer than %d bytes: the settings past that are not read", n);
     buf[n] = 0;
     char *line = buf;
     while (line && *line) {

@@ -145,8 +145,9 @@ static int do_edit(int mode)
     else
         pspDebugScreenPrintf("Done: %d line(s) switched off", r.turned_off);
     if (r.old_off) pspDebugScreenPrintf(", %d old RemoteControl line(s) switched off", r.old_off);
-    pspDebugScreenPrintf(made ? ".\nA copy of the old file: PLUGINS.TXT.pspdb-backup\n\nRestart"
-                              : ".\nThe backup copy from the first change (PLUGINS.TXT.pspdb-backup) stays as it was.\n\nRestart the PSP now (power off and on) to %s.\n",
+    pspDebugScreenPrintf(made ? ".\nA copy of the old file: PLUGINS.TXT.pspdb-backup\n"
+                              : ".\nThe backup copy from the first change (PLUGINS.TXT.pspdb-backup) stays as it was.\n");
+    pspDebugScreenPrintf("\nRestart the PSP now (power off and on) to %s.\n",
                          mode == PE_INSTALL ? "load the plugin" : "unload the plugin");
     return 1;
 }

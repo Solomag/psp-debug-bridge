@@ -36,6 +36,7 @@ int rcPeek(unsigned int addr, void *dst, int n);   /* bytes copied (dst NULL: on
 int rcPoke(unsigned int addr, unsigned int value, int width);  /* write user memory; 0, -2 = not there, -3 = width */
 int rcFreeze(int op, unsigned int addr, unsigned int value, int width, void *dst, int max);  /* RC_FREEZE_* */
 int rcProf(int op, unsigned int a, unsigned int b, void *dst, int max);  /* RC_PROF_*: see rc_protocol.h */
+int rcModLog(int idx, char *out, int max);   /* MODLOG line idx (0: the header, takes the snapshot); 0 = no more */
 int rcTrace(int op, int arg, void *dst, int max);  /* RC_TRACE_*: see rc_protocol.h */
 
 #endif

@@ -31,7 +31,7 @@ Version history: [CHANGELOG.md](CHANGELOG.md).
 | `dumpsys battery` | `pspdb info`, `pspdb battery` (the plugin logs the battery every minute) |
 | `logcat` | `pspdb log` |
 | `adb bugreport` / tombstones | `pspdb crash` (what the last crash was: cause, EPC, registers, module + offset) |
-| `ps` | `pspdb ps` (modules and threads) |
+| `ps` | `pspdb ps` (modules and threads), `pspdb modlog` (the modules in the order they were started, with the time of each) |
 | `adb usb` / `adb tcpip` | `pspdb --usb ...` / `pspdb --wifi ...` (default: USB when the cable is in) |
 | — | `pspdb usb storage` / `pspdb usb back` (Memory Stick as a USB drive on the PC, and back) |
 | — | `pspdb load x.prx [stop]` (load or unload a module without a reboot) |
@@ -289,6 +289,8 @@ pspdb mem                     # user partition (2) and volatile memory (5): bloc
 pspdb mem all                 # every partition, and the UID types with their object counts
 pspdb mem save snap.json      # partitions, blocks, threads (stack, gp, entry) and modules as JSON
 pspdb ps t                    # threads with their stack range, gp and entry address
+pspdb modlog                  # every module started since pspdb, in order: time, address, size, unloaded or not
+pspdb modlog net              # only the names with "net"; pspdb modlog save mods.json: the same as JSON
 pspdb peek 08800000 100       # hex dump; pspdb peek 08800000 1800000 user.bin saves it
 pspdb trace start             # record allocations from now on
 pspdb trace show trace.json   # the records in the order the calls were made, also as JSON

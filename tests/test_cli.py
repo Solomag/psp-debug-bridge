@@ -38,6 +38,34 @@ class CliTest(unittest.TestCase):
             with self.assertRaises(pspdb.PspError):
                 self.run_cmd(FakePsp(Card()), cmd)      # the fake answers -1
 
+    def test_modlog_lists_the_started_modules(self):
+        p = FakePsp(Card())
+        p.modlog_lines = ("H|63|3|1e240\n"
+                    "S|60|3e8|12ab|sceNetInet|8804000|1000|2800|1006|1|2|0\n"
+                    "X|61\n"
+                    "S|62|1b58|12cd|PataponGame|8900000|20000|30000|0|1|1|1\n")
+        out = self.run_cmd(p, "modlog").splitlines()
+        self.assertIn("started since pspdb: 99", out[0])
+        self.assertIn("97 of them are no longer kept", out[0])
+        self.assertIn("123.5 s", out[0])
+        self.assertRegex(out[2], r"^ +96 +1\.000  000012AB  08804000 +10240  1\.2 +sceNetInet \[u\]  \(unloaded since\)$")
+        self.assertRegex(out[3], r"^ +98 +7\.000  000012CD  08900000 +196608  1\.1 +PataponGame \[u\]$")
+        self.assertEqual(len(self.run_cmd(p, "modlog", "patapon").splitlines()), 3)
+        with tempfile.TemporaryDirectory() as d:
+            self.run_cmd(p, "modlog", "save", os.path.join(d, "m.json"))
+            j = json.loads(Path(d, "m.json").read_text())
+        self.assertEqual((j["total"], j["lost"], j["modules"][1]["loaded"]), (99, 1, True))
+
+    def test_modlog_of_an_older_plugin_and_of_a_broken_line(self):
+        with self.assertRaisesRegex(pspdb.PspError, "older than 2.14"):
+            self.run_cmd(FakePsp(Card()), "modlog")
+        p = FakePsp(Card())
+        p.modlog_lines = "H|64|60|0\nX|4\nS|5|0|1|a|0|0|0|0|0|0|1\n"       # written over while it was read
+        self.assertIn("pspdb: 100, 99 of them are no longer kept", self.run_cmd(p, "modlog"))
+        p.modlog_lines = "H|1|1|0\nS|0|zz|1|a|0|0|0|0|0|0|1\n"
+        with self.assertRaisesRegex(pspdb.PspError, "makes no sense"):
+            self.run_cmd(p, "modlog")
+
     def test_brackets_in_an_rm_mask_are_literal(self):
         card = Card({"ms0:/d/a [EU].iso": b"1", "ms0:/d/a E.iso": b"2", "ms0:/d/a U.iso": b"3"})
         self.run_cmd(FakePsp(card), "rm", "ms0:/d/a [EU]*")

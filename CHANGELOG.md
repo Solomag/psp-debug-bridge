@@ -2,6 +2,9 @@
 
 Full release notes are on the [Releases](../../releases) page. Updating: copy `SEPLUGINS/pspdb/` over the old one (keep your own `pspdb.ini`) and reboot the PSP; take `pc/` from the same release.
 
+## 2.14.0
+- `pspdb modlog [TEXT]`: the journal of started modules. `pspdb ps` shows what is loaded now; this lists every module started since pspdb itself, in the order they were started, with the time of each (seconds since the PSP's kernel started), its address, size and version, and marks the ones unloaded since. It answers "what did the game load, and when" without a trace running. The plugin keeps the last 96 in 5 KB of its own memory, always; `modlog save FILE.json` writes the same as JSON. A module that failed to load is not in it. Update both the plugin and `pc/`.
+
 ## 2.13.0
 The Wi-Fi link can be limited. Update both the plugin and `pc/`; with neither setting nothing changes, and old and new versions of the plugin, the PC tool and the app work with each other.
 - `allow=` in `pspdb.ini`: the only addresses that may connect over Wi-Fi (`192.168.0.10`, or `192.168.0.0/24`; up to 8 lines). Others are turned away and do not find the PSP by search. A line the plugin cannot read lets nobody in and is named in `pspdb.log`. A client that does not log in is dropped after 15 seconds.

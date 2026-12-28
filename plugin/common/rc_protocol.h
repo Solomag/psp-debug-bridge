@@ -13,7 +13,7 @@
 #ifndef RC_PROTOCOL_H
 #define RC_PROTOCOL_H
 
-#define RC_VERSION      "2.13.0"
+#define RC_VERSION      "2.14.0"
 #define RC_PRODUCT      "PSP Debug Bridge"
 
 /* rcNetLoad: the program loaded network modules while we were loading them; still loading after 10 s
@@ -70,6 +70,7 @@ enum {
     RC_CMD_RENAME  = 45, /* a, b = old and new path length, both follow; c = 1: replace; a = b = 0: -2 */
     RC_CMD_HASH    = 46, /* a = path length, path follows; status = file size, then its SHA-1 (20 bytes) */
     RC_CMD_AUTH    = 48, /* Wi-Fi only, see RC_AUTH_* below */
+    RC_CMD_MODLOG  = 49, /* -> chunked text lines, see MODLOG below */
     RC_CMD_SWAP    = 47,/* a = length of "NEW\nNAME\nOLD": NAME becomes OLD and NEW becomes NAME */
 };
 
@@ -294,6 +295,15 @@ typedef struct {
  *   T|uid|name|cur_priority|status|attr|stack_size|wait_type|stack|gp|entry|init_priority
  *   E|kind|error   (listing that kind failed)
  * Numbers are hex.
+ */
+/*
+ * MODLOG lines: the modules started since pspdb was, oldest first (numbers hex):
+ *   H|total|kept|now_ms       first: how many were started, how many of them follow (the last
+ *                             RC_MODLOG_MAX at most), milliseconds since the kernel started
+ *   S|seq|ms|uid|name|text_addr|text_size|size|attribute|major|minor|loaded
+ *                             seq: its number from 0; size: text + data + bss; loaded: 1 if it is
+ *                             still loaded
+ *   X|seq                     written over by a newer one while the list was read
  */
 #define RC_PS_MODULES   0
 #define RC_PS_THREADS   1

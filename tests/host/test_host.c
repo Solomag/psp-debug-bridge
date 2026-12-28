@@ -218,6 +218,7 @@ static void profiles(void)
 }
 
 #include "../../plugin/common/rc_auth.h"
+#include "../../plugin/common/modlog.h"
 
 static void sha1(const unsigned char *d, unsigned int n, unsigned char out[20])
 {
@@ -468,6 +469,33 @@ int main(void)
     w.a = 13;
     rx = names; cmd_swap(&w);
     CHECK(status < 0 && is("ms0:/g", "new"));
+
+    /* the journal of started modules */
+    {
+        static rc_modlog l;
+        rc_modrec m, got;
+        unsigned int seq = 99, i;
+        memset(&m, 0, sizeof(m));
+        rc_modlog_snap(&l);
+        CHECK(rc_modlog_get(&l, 0, &got, &seq) == 0);
+        for (i = 0; i < 3; i++) { m.uid = 100 + i; rc_modlog_put(&l, &m); }
+        CHECK(rc_modlog_get(&l, 0, &got, &seq) == 0);                   /* not before the reader asks anew */
+        rc_modlog_snap(&l);
+        CHECK(rc_modlog_get(&l, 0, &got, &seq) == 1 && seq == 0 && got.uid == 100);
+        CHECK(rc_modlog_get(&l, 2, &got, &seq) == 1 && seq == 2 && got.uid == 102);
+        CHECK(rc_modlog_get(&l, 3, &got, &seq) == 0);
+        for (i = 3; i < RC_MODLOG_MAX + 2; i++) { m.uid = 100 + i; rc_modlog_put(&l, &m); }
+        /* started while the list is read: the two oldest are written over, nothing new is added */
+        CHECK(rc_modlog_get(&l, 0, &got, &seq) == -1 && seq == 0);
+        CHECK(rc_modlog_get(&l, 1, &got, &seq) == -1 && seq == 1);
+        CHECK(rc_modlog_get(&l, 2, &got, &seq) == 1 && seq == 2 && got.uid == 102);
+        CHECK(rc_modlog_get(&l, 3, &got, &seq) == 0);
+        rc_modlog_snap(&l);
+        CHECK(rc_modlog_get(&l, 0, &got, &seq) == 1 && seq == 2 && got.uid == 102);
+        CHECK(rc_modlog_get(&l, RC_MODLOG_MAX - 1, &got, &seq) == 1 && seq == RC_MODLOG_MAX + 1
+              && got.uid == 100 + RC_MODLOG_MAX + 1);
+        CHECK(rc_modlog_get(&l, RC_MODLOG_MAX, &got, &seq) == 0);
+    }
 
     printf("%d checks, %d failed\n", checks, bad);
     return bad != 0;

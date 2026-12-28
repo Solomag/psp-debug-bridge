@@ -2142,6 +2142,7 @@ int module_start(SceSize args, void *argp)
         }
     }
     log_msg("=== %s %s ===", RC_PRODUCT, RC_VERSION);
+    modlog_boot();
     guard_boot();
 
     install_ctrl_hooks();

@@ -31,7 +31,7 @@
 | `dumpsys battery` | `pspdb info`, `pspdb battery` (плагин пишет состояние батареи раз в минуту) |
 | `logcat` | `pspdb log` |
 | `adb bugreport` / tombstones | `pspdb crash` (последнее падение: причина, EPC, регистры, модуль + смещение) |
-| `ps` | `pspdb ps` (модули и потоки) |
+| `ps` | `pspdb ps` (модули и потоки), `pspdb modlog` (модули в порядке запуска, со временем каждого) |
 | `adb usb` / `adb tcpip` | `pspdb --usb ...` / `pspdb --wifi ...` (по умолчанию USB, если кабель подключён) |
 | — | `pspdb usb storage` / `pspdb usb back` (карта памяти как USB-накопитель на ПК и обратно) |
 | — | `pspdb load x.prx [stop]` (загрузить или выгрузить модуль без перезагрузки) |

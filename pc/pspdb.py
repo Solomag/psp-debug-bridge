@@ -49,6 +49,8 @@ Usage (python -X utf8 pspdb.py ...):
   pspdb ls PSP_DIR              list a folder (D/F, size, name)
   pspdb rm PSP_PATH [...]       delete files or empty folders; a name may end in * (e.g. ms0:/*.H2W)
   pspdb ps [m|t] [TEXT]         loaded modules (m) and threads (t); TEXT filters by name
+  pspdb modlog [TEXT]           the modules started since pspdb was, in order, with the time of each and
+                                the ones unloaded since (the last 96); modlog save FILE.json: the same as JSON
   pspdb load PSP_PATH.prx       load and start a .prx from the Memory Stick (no reboot)
   pspdb load PSP_PATH.prx stop  stop and unload it (only modules loaded with pspdb load)
   pspdb view [full] [N]         live picture in a window (half size frames; full = 480x272, slower);
@@ -139,6 +141,7 @@ CMD_PS, CMD_LOAD, CMD_PAD, CMD_FPS, CMD_USB, CMD_COPY, CMD_SYNC = 15, 16, 17, 18
 CMD_MEM, CMD_PEEK, CMD_TRACE, CMD_POKE, CMD_FREEZE, CMD_MACRO = 22, 23, 24, 25, 26, 27
 CMD_DELTA = 28
 CMD_AUTH = 48
+CMD_MODLOG = 49
 AUTH_HELLO, AUTH_PROOF, AUTH_NONE = 0, 1, 1
 MACRO_STATUS, MACRO_RECORD, MACRO_STOP, MACRO_PLAY, MACRO_READ, MACRO_LOAD = 0, 1, 2, 3, 4, 5
 MACRO_IDLE, MACRO_RECORDING, MACRO_PLAYING = 0, 1, 2
@@ -157,7 +160,7 @@ USB_ERRORS = {-1: "bad mode", -2: "storage mode works in the XMB only (quit the 
               -5: "the XMB's USB Connection or the Camera app has the port: leave it on the PSP first",
               -6: "PSPLink has the USB port (pspdb uses its connection)"}
 ERR_BUSY, ERR_STORAGE, ERR_PROTECTED, ERR_AUTH = -20, -21, -22, -23
-PC_VERSION = "2.13.0"     # the plugin version this tool was released with (tools/package.sh checks it)
+PC_VERSION = "2.14.0"     # the plugin version this tool was released with (tools/package.sh checks it)
 USB_VID, USB_PID = 0x054C, 0x01CE
 USB_EP_IN, USB_EP_OUT, USB_PACKET = 0x81, 0x02, 64
 USB_REQ_RESET, USB_RESET_ACK = 1, -30
@@ -959,6 +962,29 @@ class Psp:
                 (mods if f[0] == "M" else threads).append(f[1:])
         return mods, threads
 
+    def modlog(self) -> dict:
+        """the journal of started modules (rc_protocol.h MODLOG lines), numbers as ints"""
+        st, data = self.retrying(CMD_MODLOG)
+        if st < 0:
+            raise PspError(f"modlog failed: {st}" + (" (plugin older than 2.14?)" if st == -1 else ""))
+        out: dict = {"total": 0, "now_ms": 0, "modules": [], "lost": 0}
+        for line in data.decode("utf-8", "replace").splitlines():
+            f = line.split("|")
+            try:
+                if f[0] == "H" and len(f) == 4:
+                    out["total"], out["now_ms"] = int(f[1], 16), int(f[3], 16)
+                elif f[0] == "S" and len(f) == 12:
+                    seq, ms, uid = (int(x, 16) for x in f[1:4])
+                    ta, ts, size, attr, major, minor = (int(x, 16) for x in f[5:11])
+                    out["modules"].append({"seq": seq, "ms": ms, "uid": uid, "name": f[4], "text_addr": ta,
+                                           "text_size": ts, "size": size, "attr": attr,
+                                           "version": f"{major}.{minor}", "loaded": f[11] == "1"})
+                elif f[0] == "X":
+                    out["lost"] += 1
+            except ValueError:
+                raise PspError(f"modlog: a line the PSP sent makes no sense: {line!r}") from None
+        return out
+
     def mem(self) -> dict:
         """partitions, UID types and memory blocks (rc_protocol.h MEM lines), numbers as ints"""
         st, data = self.request(CMD_MEM)
@@ -1435,6 +1461,24 @@ def thread_dicts(threads: list[list[str]]) -> list[dict]:
         if len(t) >= 11:
             d.update(stack=int(t[7], 16), gp=int(t[8], 16), entry=int(t[9], 16), init_priority=int(t[10], 16))
         out.append(d)
+    return out
+
+
+def modlog_text(j: dict, flt: str) -> list[str]:
+    flt = flt.lower()
+    rows = [m for m in j["modules"] if flt in m["name"].lower()]
+    head = f"modules started since pspdb: {j['total']}"
+    missing = j["total"] - len(j["modules"])
+    if missing:
+        head += f", {missing} of them are no longer kept"
+    if flt:
+        head += f"; {len(rows)} match"
+    out = [head + f" (the PSP's kernel has been up for {j['now_ms'] / 1000:.1f} s)",
+           "   #     time s  uid       text_addr       size  ver    name"]
+    for m in rows:
+        kind = "k" if m["text_addr"] & 0x80000000 else "u"
+        out.append(f"{m['seq']:4d} {m['ms'] / 1000:10.3f}  {m['uid']:08X}  {m['text_addr']:08X} {m['size']:10d}  "
+                   f"{m['version']:<5}  {m['name']} [{kind}]" + ("" if m["loaded"] else "  (unloaded since)"))
     return out
 
 
@@ -2540,6 +2584,14 @@ def command(p: "Psp", cmd: str, args: list[str], ms: int) -> int:
         which = args[0] if args and args[0] in ("m", "t") else ""
         flt = " ".join(args[1:] if which else args)
         print("\n".join(ps_text(*p.ps(), which, flt)))
+    elif cmd == "modlog":
+        if args and args[0] == "save":
+            if len(args) != 2:
+                raise PspError("usage: pspdb modlog save FILE.json")
+            replace_file(Path(args[1]), json.dumps(p.modlog(), indent=1).encode())
+            print(f"saved {args[1]}")
+        else:
+            print("\n".join(modlog_text(p.modlog(), " ".join(args))))
     elif cmd == "mem":
         if args and args[0] == "save":
             if len(args) != 2:

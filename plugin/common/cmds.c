@@ -388,6 +388,29 @@ static int cmd_info(void)
     return r == 0 ? tx_send(t, n) : r;
 }
 
+/* MODLOG: the journal of started modules, text lines batched into chunks */
+static int cmd_modlog(void)
+{
+    char buf[1024];
+    char line[128];
+    int used = 0, idx;
+    int n = rcModLog(0, line, sizeof(line));
+    if (n <= 0) return send_resp(n < 0 ? n : -1, 0);
+    int ok = send_resp(0, RC_LEN_CHUNKED) == 0;
+    for (idx = 1; ok && n > 0; idx++) {
+        if (used + n > (int)sizeof(buf)) {
+            ok = send_chunk(buf, used) == 0;
+            used = 0;
+        }
+        memcpy(buf + used, line, n);
+        used += n;
+        n = rcModLog(idx, line, sizeof(line));
+    }
+    if (ok && used) ok = send_chunk(buf, used) == 0;
+    if (ok) ok = send_chunk(NULL, 0) == 0;
+    return ok ? 0 : -1;
+}
+
 /* PS: modules, then threads, as text lines batched into chunks */
 static int cmd_ps(void)
 {
@@ -676,6 +699,7 @@ static int cmd_dispatch(const rc_req *q)
     case RC_CMD_RENAME:  r = cmd_rename(q); break;
     case RC_CMD_HASH:    r = cmd_hash(q); break;
     case RC_CMD_SWAP:    r = cmd_swap(q); break;
+    case RC_CMD_MODLOG:  r = cmd_modlog(); break;
     default:             r = send_resp(-1, 0); break;
     }
     if (locked) rcLock(0);

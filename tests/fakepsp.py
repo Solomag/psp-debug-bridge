@@ -99,6 +99,7 @@ class FakePsp(pspdb.Psp):
         self.log = []
         self.busy = None                # called with (cmd, path): True = refuse it as busy
         self.list_fails = None          # an error code: the card stops answering in the middle of a folder
+        self.modlog_lines = None            # the MODLOG lines; None: a plugin without the command
         self.before = None              # called with (cmd, path) ahead of each request
 
     def connect(self):
@@ -143,6 +144,8 @@ class FakePsp(pspdb.Psp):
         assert "flash" not in path
         if cmd == pspdb.CMD_PING:
             return 0, f"PSP Debug Bridge {pspdb.PC_VERSION}".encode(), False
+        if cmd == pspdb.CMD_MODLOG and self.modlog_lines is not None:
+            return 0, self.modlog_lines.encode(), True
         if cmd == pspdb.CMD_INFO:
             return 0, f"mode={self.mode}\n".encode(), False
         if cmd == pspdb.CMD_LIST:

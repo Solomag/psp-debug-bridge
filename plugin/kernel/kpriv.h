@@ -31,6 +31,9 @@ void trace_boot(int kb);              /* module_start with trace=1: hooks and bu
 /* guard.c */
 void guard_boot(void);              /* module_start: PLUGINS.TXT on trial, or taken back */
 
+/* modlog.c */
+void modlog_boot(void);             /* module_start: the journal of started modules begins */
+
 /* watchdog.c */
 void watchdog_start(int watchdog, int stay_awake, int disarm);
 

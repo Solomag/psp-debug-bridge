@@ -1,0 +1,55 @@
+# A check against a real PSP. Runs only when somebody with write access starts it by hand
+# (Actions -> "on a PSP" -> Run workflow), on a self-hosted runner labelled "psp" that can
+# reach the PSP. Setting the runner up: docs/ci-psp.md.
+#
+# It only reads from the PSP, except for one small file it writes, reads back and deletes.
+# It does not install the plugin, does not restart the PSP and does not touch PLUGINS.TXT:
+# the PSP must already run the plugin you want checked.
+name: on a PSP
+
+on:
+  workflow_dispatch:
+    inputs:
+      ip:
+        description: Address of the PSP (empty = the PSP_IP variable of the repository, or look for it)
+        required: false
+        default: ''
+      expect:
+        description: Plugin version the PSP must run (empty = any)
+        required: false
+        default: ''
+
+permissions:
+  contents: read
+
+concurrency:
+  group: psp                # one PSP: one run at a time
+  cancel-in-progress: false
+
+jobs:
+  smoke:
+    runs-on: [self-hosted, psp]
+    timeout-minutes: 15
+    env:
+      PSP_IP: ${{ inputs.ip || vars.PSP_IP }}
+      PSP_EXPECT: ${{ inputs.expect }}
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Tests of the PC tool (no PSP)
+        run: python -X utf8 -B -m unittest discover -s tests
+
+      - name: Check on the PSP
+        shell: bash
+        run: |
+          args=(--out psp-smoke)
+          [ -n "$PSP_IP" ] && args+=(--ip "$PSP_IP")
+          [ -n "$PSP_EXPECT" ] && args+=(--expect "$PSP_EXPECT")
+          python -X utf8 tools/ci/psp_smoke.py "${args[@]}"
+
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: psp-smoke
+          path: psp-smoke
+          if-no-files-found: warn

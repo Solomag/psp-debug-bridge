@@ -236,6 +236,8 @@ expect ref/level.png max=2 ignore=0,0,80,12    # up to 2 % may differ; skip an F
 exit
 ```
 
+For a CI run against a real PSP (a self-hosted runner, started by hand) see [docs/ci-psp.md](docs/ci-psp.md).
+
 `pspdb test scenario.txt --update` saves the reference pictures, each once the screen has not changed for 2 s (or after `within`); if your program reacts later than that, add a `sleep`, and look at the pictures before you trust them. `expect` takes `tolerance=16` (per colour channel), `max=0.5` (% of the pixels), `within=10` (seconds to keep trying), `ignore=x,y,w,h`. Every other line is a `pspdb` command. Results go to `test-out/scenario/` (`--out`): `result.json`, the same as a JUnit report in `junit.xml` (a test case per line of the scenario; CI services show it), and for a failed picture `*.actual.png` and `*.diff.png` (differences in red).
 
 ## Build

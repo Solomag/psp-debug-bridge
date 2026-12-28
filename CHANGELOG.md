@@ -2,6 +2,14 @@
 
 Full release notes are on the [Releases](../../releases) page. Updating: copy `SEPLUGINS/pspdb/` over the old one (keep your own `pspdb.ini`) and reboot the PSP; take `pc/` from the same release.
 
+## 2.12.3
+The rest of the fixes from the review. Update both the plugin and `pc/`.
+- A changed `PLUGINS.TXT` was taken back at the next boot when the PSP was switched off, or put to sleep, in the first 20 seconds of a working XMB. The power switch now starts the check over at the next boot, as long as the XMB was drawing just then. A black or frozen screen that is switched off by hand still takes the old list back.
+- `pspdb profile`: when the PC tool was killed during a measurement, up to 1 MB of kernel memory stayed taken until the next `profile`. The plugin frees it two minutes after the measurement should have ended with no profiler command since.
+- A folder that fails to read half-way (a bad card) is reported at once, with the error code and the link kept; over USB it used to look like a 40 second timeout.
+- A new file gets its name only when it is whole, like a file that replaces another since 2.12.2: a transfer that breaks leaves nothing under the name.
+- The XMB's USB Connection in the middle of a transfer left a half-written `NAME.pspdb-new` on the card. It is removed with the next command over the same link after the card is back.
+
 ## 2.12.2
 Fixes found in a review of the whole code. Update both the plugin and `pc/`.
 - Sending a file over one that is already on the PSP (`put`, `copy`, `settings on|off`, `cheat --db`, and the same from older tools and the Android app) no longer empties the old file first. The new content goes to `NAME.pspdb-new` and takes the name once it is whole; a transfer that breaks leaves the old file as it was, and no half-written file where there was none. `rename` over an existing file moves the old one aside (`NAME.pspdb-old`) until the new one has the name. Replacing a file therefore needs free space for both copies.

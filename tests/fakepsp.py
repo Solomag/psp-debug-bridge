@@ -98,6 +98,7 @@ class FakePsp(pspdb.Psp):
         self.count, self.cut, self.down = 0, None, False
         self.log = []
         self.busy = None                # called with (cmd, path): True = refuse it as busy
+        self.list_fails = None          # an error code: the card stops answering in the middle of a folder
         self.before = None              # called with (cmd, path) ahead of each request
 
     def connect(self):
@@ -128,6 +129,10 @@ class FakePsp(pspdb.Psp):
         st, out, chunked = self.run_cmd(cmd, a, b, c, rest, path)
         if how:
             return b""
+        if chunked and cmd == pspdb.CMD_LIST and self.list_fails:
+            assert b == pspdb.LIST_ERRORS
+            return (struct.pack("<IiI", pspdb.RESP_MAGIC, st, pspdb.CHUNKED) + struct.pack("<I", len(out) // 2)
+                    + out[:len(out) // 2] + struct.pack("<Ii", pspdb.CHUNK_ERROR, self.list_fails))
         if chunked:
             body = (struct.pack("<I", len(out)) + out if out else b"") + struct.pack("<I", 0)
             return struct.pack("<IiI", pspdb.RESP_MAGIC, st, pspdb.CHUNKED) + body

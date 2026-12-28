@@ -139,13 +139,14 @@ static int cmd_getfile(const rc_req *q)
 }
 
 /*
- * A file that is there is not cut off while its new content comes in (PUT, COPY): that
- * goes to a name of its own and takes the old file's place once it is whole. A transfer
+ * A file gets its name only when it is whole (PUT, COPY): the content comes in under a
+ * name of its own and then takes the place of the old file, if there is one. A transfer
  * that fails leaves the old file as it was, and nothing where there was none.
  */
 #define PUT_NEW ".pspdb-new"
 #define PUT_OLD ".pspdb-old"
 static char g_put_new[CMD_PATH_MAX + 12], g_put_old[CMD_PATH_MAX + 12];
+static char g_put_left[CMD_PATH_MAX + 12];     /* what a PC that took the stick mid-transfer left of it */
 
 static int cmd_is_file(const char *path)
 {
@@ -156,11 +157,17 @@ static int cmd_is_file(const char *path)
 
 static SceUID put_open(const char *path)
 {
-    g_put_new[0] = 0;
-    if (cmd_is_file(path)) {
-        cmd_fmt(g_put_new, sizeof(g_put_new), "%s%s", path, PUT_NEW);
-    }
-    return sceIoOpen(g_put_new[0] ? g_put_new : path, PSP_O_WRONLY | PSP_O_CREAT | PSP_O_TRUNC, 0777);
+    cmd_fmt(g_put_new, sizeof(g_put_new), "%s%s", path, PUT_NEW);
+    return sceIoOpen(g_put_new, PSP_O_WRONLY | PSP_O_CREAT | PSP_O_TRUNC, 0777);
+}
+
+/* the stick is ours again: the half of a file that could not be removed then goes now */
+static void put_sweep(void)
+{
+    if (!g_put_left[0] || (rcStatus() & RC_STATUS_STORAGE)) return;
+    int r = sceIoRemove(g_put_left);
+    cmd_log("put: %s left by a transfer the PC cut, removed: %08X", g_put_left, r);
+    if (r >= 0 || r == (int)0x80010002) g_put_left[0] = 0;
 }
 
 /* after the file is closed. whole: it gets the name (0, or < 0 and the old file is back);
@@ -168,19 +175,25 @@ static SceUID put_open(const char *path)
 static int put_done(const char *path, int whole)
 {
     int r;
-    if (rcStatus() & RC_STATUS_STORAGE) return RC_ERR_STORAGE;  /* the stick is the PC's: nothing to do now */
+    if (rcStatus() & RC_STATUS_STORAGE) {       /* the stick is the PC's: nothing to do now */
+        memcpy(g_put_left, g_put_new, sizeof(g_put_left));
+        return RC_ERR_STORAGE;
+    }
     if (!whole) {
-        sceIoRemove(g_put_new[0] ? g_put_new : path);
+        sceIoRemove(g_put_new);
         return 0;
     }
-    if (!g_put_new[0]) return 0;
-    cmd_fmt(g_put_old, sizeof(g_put_old), "%s%s", path, PUT_OLD);
-    sceIoRemove(g_put_old);
-    r = sceIoRename(path, g_put_old);
-    if (r >= 0) {
+    if (!cmd_is_file(path)) {
         r = sceIoRename(g_put_new, path);
-        if (r < 0) sceIoRename(g_put_old, path);
-        else sceIoRemove(g_put_old);
+    } else {
+        cmd_fmt(g_put_old, sizeof(g_put_old), "%s%s", path, PUT_OLD);
+        sceIoRemove(g_put_old);
+        r = sceIoRename(path, g_put_old);
+        if (r >= 0) {
+            r = sceIoRename(g_put_new, path);
+            if (r < 0) sceIoRename(g_put_old, path);
+            else sceIoRemove(g_put_old);
+        }
     }
     if (r < 0) sceIoRemove(g_put_new);
     return r;
@@ -224,6 +237,7 @@ static int cmd_putfile(const rc_req *q)
         if (fill == CMD_IO_CHUNK || !left) {
             if (fd >= 0 && (rcStatus() & RC_STATUS_STORAGE)) {
                 sceIoClose(fd);         /* a PC took the stick meanwhile: the rest is only received */
+                put_done(path, 0);
                 fd = RC_ERR_STORAGE;
             }
             if (fd >= 0 && sceIoWrite(fd, buf, fill) == fill) written += fill;
@@ -262,10 +276,8 @@ static int cmd_copy(const rc_req *q)
     if (n < 0) err = n;
     sceIoClose(in);
     if (sceIoClose(out) < 0 && !err) err = -4;
-    if (err != RC_ERR_STORAGE) {
-        int r = put_done(dst, !err);
-        if (r < 0 && !err) err = r;
-    }
+    int r = put_done(dst, !err);
+    if (r < 0 && !err) err = r;
     cmd_log("copy %s -> %s: %d bytes, %08X", src, dst, total, err);
     return send_resp(err ? err : total, 0);
 }
@@ -299,9 +311,14 @@ static int cmd_list(const rc_req *q)
         if (!ok) break;
         int more = sceIoDread(d, &g_dent);
         if (more < 0) {
-            /* the list cannot carry an error, and a short one must not pass for the whole
-             * folder (a backup is made from it): the client is dropped instead */
+            /* a short list must not pass for the whole folder (a backup is made from it): the
+             * error ends it, for a client that asked for that; any other is dropped instead */
             cmd_log("list %s: read %08X", path, more);
+            if (q->b == RC_LIST_ERRORS) {
+                unsigned int mark[2] = { RC_CHUNK_ERROR, (unsigned int)more };
+                sceIoDclose(d);
+                return tx_send(mark, sizeof(mark));
+            }
             ok = 0;
         }
         if (more <= 0) break;
@@ -612,6 +629,7 @@ static int cmd_dispatch(const rc_req *q)
             return send_resp(RC_ERR_BUSY, 0);
         }
         locked = 1;
+        put_sweep();
         if (uses_ms(q->cmd) && (rcStatus() & RC_STATUS_STORAGE)) {
             rcLock(0);
             if (skip_payload(q) < 0) return -1;

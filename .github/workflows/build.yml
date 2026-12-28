@@ -13,6 +13,12 @@ permissions:
   contents: read
 
 jobs:
+  host:                                   # the plugin's file and boot-guard code, run on the PC
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - run: sh tests/host/run.sh
+
   build:
     runs-on: ubuntu-latest
     container: pspdev/pspdev:v20261203    # sets PSPDEV=/usr/local/pspdev; has bash, make, git

@@ -15,10 +15,14 @@
  * or on ef0:. The state is the file's name, so each step is one rename; only putting the
  * list back takes two, and power lost right between them leaves no PLUGINS.TXT.
  * A game started before the XMB was judged proves nothing (START at power-on boots
- * without plugins): the check starts over with the next XMB.
+ * without plugins): the check starts over with the next XMB. So does a PSP that its user
+ * switches off or puts to sleep before the check is over, as long as the XMB was drawing
+ * frames just then (.pspdb-trying is .pspdb-armed again): a black or still screen that is
+ * switched off by hand draws none, and the list is taken back as before.
  */
 #include <pspkernel.h>
 #include <pspinit.h>
+#include <psppower.h>
 #include <systemctrl.h>
 #include <string.h>
 
@@ -32,7 +36,12 @@
 #define NEWLIST LIST ".pspdb-new"
 
 #define NO_FILE ((int)0x80010002)
-#define SETTLE_US (15 * 1000 * 1000)     /* from the XMB's module to the first look at its frames */
+#define SETTLE_LOOKS 15                   /* seconds from the XMB's module until its frames count */
+#define LOOK_MS 200                       /* short: the power switch is heard only between two looks */
+#define GOING (PSP_POWER_CB_POWER_SWITCH | PSP_POWER_CB_SUSPENDING | PSP_POWER_CB_STANDBY)
+
+static volatile int s_frames;            /* the last look: the XMB draws */
+static int s_rearmed;                    /* the marker is .pspdb-armed again */
 
 static int exists(const char *path)
 {
@@ -85,29 +94,65 @@ static int put_back(void)
     return r;
 }
 
+/* a working XMB flips its buffers all the time (~60 per second) */
+static int xmb_draws(void)
+{
+    int v[3] = { 0, 0, 0 };
+    s_frames = rcFps(LOOK_MS, v) >= 0 && v[0] >= 10 * LOOK_MS / 1000;
+    return v[0];
+}
+
+/* The power switch, before the check is over. Runs in the guard thread while it waits. */
+static int power_cb(int unknown, int flags, void *common)
+{
+    (void)unknown; (void)common;
+    if ((flags & GOING) && s_frames && !s_rearmed && !ms_taken()) {
+        s_rearmed = sceIoRename(TRYING, ARMED) >= 0;
+        log_msg("guard: switched off while the XMB was drawing, the list is checked at the next boot: %d", s_rearmed);
+    }
+    /* it only slept: this boot goes on being judged, and a hang after waking counts as before */
+    if ((flags & PSP_POWER_CB_RESUME_COMPLETE) && s_rearmed && !ms_taken())
+        s_rearmed = sceIoRename(ARMED, TRYING) < 0;
+    return 0;
+}
+
 static int guard_thread(SceSize args, void *argp)
 {
     (void)args; (void)argp;
-    int i, v[3];
+    int i, n = 0, slot = -1;
+    /* scePowerRegisterCallback / Unregister: no automatic slot for a kernel caller, the first free kernel one */
+    int (*reg)(int, SceUID) = (void *)sctrlHENFindFunction("scePower_Service", "scePower", 0x04B7766E);
+    int (*unreg)(int) = (void *)sctrlHENFindFunction("scePower_Service", "scePower", 0xDFA8BAF8);
+    SceUID cb = reg && unreg ? sceKernelCreateCallback("pspdb_guard", power_cb, NULL) : -1;
     while (!sceKernelFindModuleByName("vsh_module"))
         sceKernelDelayThread(200 * 1000);
-    sceKernelDelayThread(SETTLE_US);
-    /* a working XMB flips its buffers all the time (~60 per second) */
+    if (cb >= 0)
+        for (i = 31; i >= 16 && slot < 0; i--)
+            if (reg(i, cb) == 0)
+                slot = i;
+    for (i = 0; i < SETTLE_LOOKS * 1000 / (2 * LOOK_MS); i++) {
+        xmb_draws();
+        sceKernelDelayThreadCB(LOOK_MS * 1000);
+    }
     for (i = 0; ; i++) {
-        v[0] = 0;
-        if (!ms_taken() && rcFps(1000, v) >= 0 && v[0] >= 10) break;
-        if (i == 0) log_msg("guard: no frames from the XMB yet (%d)", v[0]);
-        sceKernelDelayThread(1000 * 1000);
+        n = xmb_draws();
+        if (s_frames && !ms_taken()) break;
+        if (i == 0) log_msg("guard: no frames from the XMB yet (%d)", n);
+        sceKernelDelayThreadCB(LOOK_MS * 1000);
     }
     /* until it is gone: the stick may be the PC's for a while ("USB Connection") */
     for (i = 0; ; i++) {
         while (ms_taken())
-            sceKernelDelayThread(1000 * 1000);
-        int r = sceIoRemove(TRYING);
+            sceKernelDelayThreadCB(1000 * 1000);
+        /* after a sleep the marker has its other name */
+        int r = sceIoRemove(s_rearmed ? ARMED : TRYING);
         if (i == 0 || r >= 0) log_msg("guard: the XMB works, the new PLUGINS.TXT stays: %X", r);
         if (r >= 0 || r == NO_FILE) break;
-        sceKernelDelayThread(1000 * 1000);
+        sceKernelDelayThreadCB(1000 * 1000);
     }
+    s_frames = 0;                           /* judged: the switch means nothing to us now */
+    if (slot >= 0) unreg(slot);
+    if (cb >= 0) sceKernelDeleteCallback(cb);
     return sceKernelExitDeleteThread(0);
 }
 

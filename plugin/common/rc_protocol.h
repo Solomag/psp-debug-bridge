@@ -13,7 +13,7 @@
 #ifndef RC_PROTOCOL_H
 #define RC_PROTOCOL_H
 
-#define RC_VERSION      "2.12.2"
+#define RC_VERSION      "2.12.3"
 #define RC_PRODUCT      "PSP Debug Bridge"
 
 /* rcNetLoad: the program loaded network modules while we were loading them; still loading after 10 s
@@ -26,6 +26,11 @@
 #define RC_REQ_MAGIC    0x31435250u  /* "PRC1" */
 #define RC_RESP_MAGIC   0x31525250u  /* "PRR1" */
 #define RC_LEN_CHUNKED  0xFFFFFFFFu
+/* In place of a chunk's length, and only for a request that asked for it (LIST with
+ * b = RC_LIST_ERRORS): the command failed halfway. A 4-byte error code follows and ends
+ * the payload; the link stays in step. */
+#define RC_CHUNK_ERROR  0xFFFFFFFFu
+#define RC_LIST_ERRORS  1
 
 enum {
     RC_CMD_PING  = 1,  /* -> text info */

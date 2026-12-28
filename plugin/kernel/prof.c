@@ -42,6 +42,13 @@ static unsigned int s_cap, s_rate, s_t0;
 static volatile unsigned int s_t1;
 static int s_timer = -1;
 static volatile int s_running;
+/* A PC tool that is killed never asks for the buffer to be freed. It goes once no profiler
+ * command has come for this long after the time the measurement was asked to take. */
+#define PROF_IDLE_US    (120u * 1000 * 1000)
+#define PROF_RUN_MAX_S  600u                    /* the PC tool measures for 600 s at most */
+static volatile unsigned int s_used;            /* the last profiler command, system time */
+static volatile unsigned int s_grace;           /* after START: how long the PC waits before it comes back */
+static int s_sweeper;
 
 /* the interrupted thread's context, as the dispatcher saves it (word offsets) */
 #define ICTX_RA     (188 / 4)
@@ -123,6 +130,26 @@ static void prof_free(void)
     s_mem = -1;
 }
 
+/* Started with the first measurement and kept: it frees under the lock that every command holds,
+ * so never under a command that reads the buffer. */
+static int sweep_thread(SceSize args, void *argp)
+{
+    (void)args; (void)argp;
+    for (;;) {
+        sceKernelDelayThread(5 * 1000 * 1000);
+        if (s_mem < 0 || rcLock(1) < 0)
+            continue;
+        unsigned int now = sceKernelGetSystemTimeLow();
+        if (s_mem >= 0 && now - s_used > s_grace + PROF_IDLE_US) {
+            unsigned int n = s_cap;
+            prof_free();
+            log_msg("prof: nobody came for the %d samples, memory freed", n);
+        }
+        rcLock(0);
+    }
+    return 0;
+}
+
 /* rate in Hz, want: samples. Without memory for that many, the rate goes down so that the time is kept */
 static int prof_start(unsigned int rate, unsigned int want)
 {
@@ -165,6 +192,11 @@ static int prof_start(unsigned int rate, unsigned int want)
         prof_free();
         return r;
     }
+    if (!s_sweeper) {
+        SceUID th = sceKernelCreateThread("pspdb_profsweep", sweep_thread, 0x50, 0x1000, 0, NULL);
+        if (th >= 0 && sceKernelStartThread(th, 0, NULL) >= 0)
+            s_sweeper = 1;
+    }
     return (int)want;
 }
 
@@ -199,6 +231,8 @@ int rcProf(int op, unsigned int a, unsigned int b, void *dst, int max)
     int ret = RC_PROF_ERR_ARG;
     if (max < 0 || (max && (!dst || ((k1 & 0x100000) && ((d | (d + max)) & 0x80000000)))))
         goto out;
+    s_used = sceKernelGetSystemTimeLow();
+    s_grace = 0;
     switch (op) {
     case RC_PROF_STATUS: {
         rc_prof_status st;
@@ -214,6 +248,10 @@ int rcProf(int op, unsigned int a, unsigned int b, void *dst, int max)
     }
     case RC_PROF_START:
         ret = prof_start(a, b);
+        if (ret >= 0) {                 /* as asked, not as the memory allowed: the PC sleeps that long */
+            unsigned int s = b / a;
+            s_grace = (s > PROF_RUN_MAX_S ? PROF_RUN_MAX_S : s) * 1000000u;
+        }
         break;
     case RC_PROF_STOP:
         prof_stop();

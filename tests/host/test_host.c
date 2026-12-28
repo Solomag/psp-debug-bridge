@@ -4,6 +4,7 @@
  * Every sequence of boots is repeated with the power lost at each write to the card in turn.
  */
 #include <pspkernel.h>
+#include <psppower.h>
 #include <setjmp.h>
 #include <stdarg.h>
 #include <stdint.h>
@@ -81,13 +82,39 @@ int sceIoRename(const char *a, const char *b)
     return 0;
 }
 int sceKernelDelayThread(int us) { (void)us; if (pc > 0) pc--; if (!xmb_ok && thread) longjmp(power, 3); return 0; }
+/* the user at the power switch: after so many waits of the guard thread, with the screen drawing or black */
+static int off_after, black, sleeps, cb_slot, cb_made;
+static int (*power_cb_fn)(int, int, void *);
+SceUID sceKernelCreateCallback(const char *n, int (*f)(int, int, void *), void *c) { (void)n; (void)c; power_cb_fn = f; cb_made++; return 7; }
+int sceKernelDeleteCallback(SceUID u) { (void)u; cb_made--; power_cb_fn = 0; return 0; }
+static int power_reg(int slot, SceUID cb) { (void)cb; if (slot > 29) return -1; cb_slot = slot; return 0; }
+static int power_unreg(int slot) { if (slot == cb_slot) cb_slot = 0; return 0; }
+static int asleep_armed, awake_trying;
+static int marker_is_armed(void);
+int sceKernelDelayThreadCB(int us)
+{
+    if (off_after > 0 && !--off_after && cb_slot) {
+        power_cb_fn(0, PSP_POWER_CB_POWER_SWITCH, 0);
+        power_cb_fn(0, sleeps ? PSP_POWER_CB_SUSPENDING : PSP_POWER_CB_STANDBY, 0);
+        if (!sleeps) longjmp(power, 2);
+        asleep_armed = marker_is_armed();
+        power_cb_fn(0, PSP_POWER_CB_RESUME_COMPLETE, 0);
+        awake_trying = !marker_is_armed();
+        if (sleeps == 2) {          /* it wakes up to a black screen and is switched off for good */
+            black = 1;
+            sleeps = 0;
+            off_after = 3;
+        }
+    }
+    return sceKernelDelayThread(us);
+}
 int sceKernelExitDeleteThread(int r) { return r; }
 int sceKernelInitApitype(void) { return api; }
 void *sceKernelFindModuleByName(const char *n) { (void)n; return xmb_ok ? fs : 0; }
 int sceKernelCreateThread(const char *n, int (*f)(SceSize, void *), int p, int s, int a, void *o)
 { (void)n; (void)p; (void)s; (void)a; (void)o; thread = f; return 1; }
 int sceKernelStartThread(int t, int n, void *a) { (void)t; (void)n; (void)a; threads++; return 0; }
-int rcFps(int ms, int *v) { (void)ms; v[0] = 60; pc = pc_after_fps; return 0; }
+int rcFps(int ms, int *v) { v[0] = black ? 0 : 60 * ms / 1000; if (pc_after_fps) { pc = pc_after_fps; pc_after_fps = 0; } return 0; }
 void log_msg(const char *f, ...) { (void)f; }
 static int held;
 static void *set_handler(void *h) { held = ((int (*)(const char *, int))h)("x", 1) < 0; return 0; }
@@ -95,8 +122,10 @@ static void *set_handler(void *h) { held = ((int (*)(const char *, int))h)("x", 
 unsigned int sctrlHENFindFunction(const char *m, const char *l, unsigned int nid) { (void)m; (void)l; return nid == 0x77E68D5F; }
 
 #define sctrlHENFindFunction(m, l, n) \
-    (sctrlHENFindFunction(m, l, n) ? (uintptr_t)set_handler : 0)
+    ((n) == 0x04B7766E ? (uintptr_t)power_reg : (n) == 0xDFA8BAF8 ? (uintptr_t)power_unreg : \
+     sctrlHENFindFunction(m, l, n) ? (uintptr_t)set_handler : 0)
 #include "../../plugin/kernel/guard.c"
+static int marker_is_armed(void) { return is(ARMED, "OLD") && is(TRYING, 0); }
 
 /* filecmds.c needs a few things of cmds.c */
 typedef struct { unsigned int magic, cmd, a, b, c; } rc_req;
@@ -112,6 +141,17 @@ static int tx_send(const void *p, int n) { memcpy(tx, p, n); return 0; }
 static int recv_path(const rc_req *q, char *p, int max) { (void)max; memcpy(p, rx, q->a); p[q->a] = 0; rx += q->a; return 0; }
 static int flash_path(const char *p) { return !strncmp(p, "flash", 5); }
 static void cmd_log(const char *f, ...) { (void)f; }
+#define PUT_OLD ".pspdb-old"
+static char g_put_old[CMD_PATH_MAX + 12];
+static int cmd_fmt(char *o, int max, const char *f, ...)
+{
+    va_list ap;
+    va_start(ap, f);
+    int n = vsnprintf(o, max, f, ap);
+    va_end(ap);
+    return n;
+}
+static int cmd_is_file(const char *p) { return look(p) >= 0; }
 #include "../../plugin/common/filecmds.c"
 #include "../../plugin/common/wifi_profiles.h"
 
@@ -126,6 +166,8 @@ static int boot(void)
     thread = 0;
     xmb_ok = 1;
     held = 0;
+    s_frames = s_rearmed = 0;                   /* a boot: the module's memory is new */
+    cb_slot = cb_made = 0;
     switch (setjmp(power)) {
     case 0: break;
     default: return -1;                         /* power lost, or stuck */
@@ -142,6 +184,7 @@ static void start(const char *list)
     memset(fs, 0, sizeof(fs));
     writes = threads = failing = away = 0;
     pc = pc_after_fps = pc_writes = 0;
+    off_after = black = sleeps = 0;
     api = 0x210;                                /* the XMB */
     put(LIST, list);
     put(ARMED, "OLD");
@@ -247,6 +290,50 @@ int main(void)
     start("NEW");
     away = 3;
     CHECK(boot() == 1 && is(TRYING, 0) && !away);
+
+    /* switched off by its user a few seconds into a working XMB: not a hang, checked again at the next boot */
+    start("NEW");
+    off_after = 4;
+    CHECK(boot() == -1 && is(TRYING, 0) && is(ARMED, "OLD") && is(LIST, "NEW"));
+    CHECK(boot() == 1 && !held && is(LIST, "NEW") && is(ARMED, 0) && is(TRYING, 0) && !cb_slot && !cb_made);
+
+    /* the same switch with a black screen: that is the hang, and the list is taken back */
+    start("NEW hangs");
+    black = 1;
+    off_after = 4;
+    xmb_ok = 1;
+    memset(fd, 0, sizeof(fd));
+    s_frames = s_rearmed = 0;
+    if (!setjmp(power)) { guard_boot(); thread(0, 0); }
+    CHECK(is(TRYING, "OLD") && is(ARMED, 0));
+    black = 0;
+    CHECK(boot() == 1 && held && is(LIST, "OLD") && is(FAILED, "NEW hangs"));
+
+    /* switched off while the PC has the stick: nothing of ours is written */
+    start("NEW");
+    pc_after_fps = 50;
+    off_after = 4;
+    CHECK(boot() == -1 && pc_writes == 0 && is(TRYING, "OLD"));
+
+    /* put to sleep and woken up: the check goes on and ends as usual */
+    start("NEW");
+    off_after = 4;
+    sleeps = 1;
+    asleep_armed = awake_trying = 0;
+    CHECK(boot() == 1 && is(LIST, "NEW") && is(ARMED, 0) && is(TRYING, 0) && !cb_slot);
+    CHECK(asleep_armed && awake_trying);
+
+    /* it wakes up to a black screen and is switched off: a hang like any other, the list is taken back */
+    start("NEW hangs");
+    off_after = 4;
+    sleeps = 2;
+    xmb_ok = 1;
+    memset(fd, 0, sizeof(fd));
+    s_frames = s_rearmed = cb_slot = cb_made = 0;
+    if (!setjmp(power)) { guard_boot(); thread(0, 0); }
+    CHECK(asleep_armed && is(TRYING, "OLD") && is(ARMED, 0));
+    black = 0;
+    CHECK(boot() == 1 && held && is(LIST, "OLD") && is(FAILED, "NEW hangs"));
 
     /* nothing armed: nothing touched */
     start("NEW");

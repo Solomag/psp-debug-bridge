@@ -127,6 +127,7 @@ UDP_PORT = 5561
 REQ_MAGIC = 0x31435250
 RESP_MAGIC = 0x31525250
 CHUNKED = 0xFFFFFFFF
+CHUNK_ERROR, LIST_ERRORS = 0xFFFFFFFF, 1     # rc_protocol.h: a LIST that failed halfway says so
 CMD_PING, CMD_SHOT, CMD_INPUT, CMD_HOME, CMD_EXIT, CMD_GETFILE, CMD_PUTFILE = 1, 2, 3, 4, 5, 6, 7
 CMD_DELETE, CMD_LIST, CMD_MKDIR, CMD_INFO, CMD_REBOOT, CMD_RUN, CMD_SCREEN = 8, 9, 10, 11, 12, 13, 14
 CMD_PS, CMD_LOAD, CMD_PAD, CMD_FPS, CMD_USB, CMD_COPY, CMD_SYNC = 15, 16, 17, 18, 19, 20, 21
@@ -149,7 +150,7 @@ USB_ERRORS = {-1: "bad mode", -2: "storage mode works in the XMB only (quit the 
               -5: "the XMB's USB Connection or the Camera app has the port: leave it on the PSP first",
               -6: "PSPLink has the USB port (pspdb uses its connection)"}
 ERR_BUSY, ERR_STORAGE, ERR_PROTECTED = -20, -21, -22
-PC_VERSION = "2.12.2"     # the plugin version this tool was released with (tools/package.sh checks it)
+PC_VERSION = "2.12.3"     # the plugin version this tool was released with (tools/package.sh checks it)
 USB_VID, USB_PID = 0x054C, 0x01CE
 USB_EP_IN, USB_EP_OUT, USB_PACKET = 0x81, 0x02, 64
 USB_REQ_RESET, USB_RESET_ACK = 1, -30
@@ -842,6 +843,8 @@ class Psp:
                 (n,) = struct.unpack("<I", self._recv(4))
                 if n == 0:
                     break
+                if n == CHUNK_ERROR:        # the command failed halfway; the link is still in step
+                    return struct.unpack("<i", self._recv(4))[0], b""
                 out += self._recv(n)
             return status, bytes(out)
         return status, self._recv(length) if length else b""
@@ -1153,7 +1156,7 @@ class Psp:
     def list_dir(self, path: str) -> list[tuple[bool, int, str]]:
         """[(is_dir, size, name)]"""
         enc = encoded(path)
-        st, data = self.request(CMD_LIST, len(enc), extra=enc)
+        st, data = self.request(CMD_LIST, len(enc), LIST_ERRORS, extra=enc)
         if st < 0:
             raise PspError(f"cannot list {path}: {st & 0xFFFFFFFF:#x}")
         out = []

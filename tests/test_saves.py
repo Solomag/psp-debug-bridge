@@ -55,6 +55,20 @@ class SavesTest(unittest.TestCase):
             pspdb.files_cmd(p, "pspsaves", list(args))
         return out.getvalue()
 
+    def test_folder_read_fails_halfway(self):
+        """the card stops in the middle of a folder: an error at once, the link still usable, no backup of half"""
+        p = FakePsp(card())
+        p.list_fails = -0x7FFEFFFB
+        with self.assertRaises(pspdb.PspError) as e:
+            p.list_dir(S)
+        self.assertIn("0x80010005", str(e.exception))
+        self.assertFalse(p.link.dead)
+        with self.assertRaises((pspdb.PspError, SystemExit)):
+            self.saves(p, "backup", NAME)
+        self.assertEqual(self.versions(), [])
+        p.list_fails = None
+        self.assertEqual(len(p.list_dir(f"{S}/{NAME}")), 4)
+
     def versions(self, name=NAME):
         with contextlib.redirect_stdout(io.StringIO()):
             return pspsaves.versions(self.store, name)

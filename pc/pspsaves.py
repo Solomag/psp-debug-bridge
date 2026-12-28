@@ -73,11 +73,25 @@ class Version:
             return False
 
 
+def home_of(store: Path, save: str) -> Path:
+    """the save's folder on the PC. The PSP takes a name in any case; so must a file
+    system that tells the cases apart"""
+    home = store / save
+    if not home.is_dir():
+        try:
+            same = [d for d in store.iterdir() if d.name.lower() == save.lower() and d.is_dir()]
+        except OSError:
+            same = []
+        if same:
+            return sorted(same)[0]
+    return home
+
+
 def versions(store: Path, save: str) -> list[Version]:
     """oldest first"""
     out = []
     try:
-        folders = sorted(d for d in (store / save).iterdir() if STAMP.fullmatch(d.name))
+        folders = sorted(d for d in home_of(store, save).iterdir() if STAMP.fullmatch(d.name))
     except OSError:
         return []
     for d in folders:
@@ -134,7 +148,7 @@ def backup(p, store: Path, save: str, why: str = "", folder: str = "") -> tuple[
     have = versions(store, save)
     if have and have[-1].files == files and have[-1].dirs == dirs and have[-1].whole():
         return have[-1], False, 0
-    home = store / save
+    home = home_of(store, save)
     home.mkdir(parents=True, exist_ok=True)
     for old in home.glob(".part*"):
         shutil.rmtree(old, ignore_errors=True)

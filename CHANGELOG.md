@@ -16,6 +16,7 @@ Fixes found in a review of the whole code. Update both the plugin and `pc/`.
 - A button press sent while a game reads the buttons could be seen as let go for an instant.
 - The trace leaves alone a function whose second instruction is a jump.
 - Setup program: the message after the first change was cut off at "Restart".
+- On Linux and macOS `pspdb saves` did not find the copies of a save whose name was typed in another letter case.
 - The tests run in CI.
 
 ## 2.12.1

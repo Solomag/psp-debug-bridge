@@ -13,7 +13,7 @@
 #ifndef RC_PROTOCOL_H
 #define RC_PROTOCOL_H
 
-#define RC_VERSION      "2.12.3"
+#define RC_VERSION      "2.13.0"
 #define RC_PRODUCT      "PSP Debug Bridge"
 
 /* rcNetLoad: the program loaded network modules while we were loading them; still loading after 10 s
@@ -69,7 +69,8 @@ enum {
     RC_CMD_PROF    = 40, /* a = RC_PROF_*; see below */
     RC_CMD_RENAME  = 45, /* a, b = old and new path length, both follow; c = 1: replace; a = b = 0: -2 */
     RC_CMD_HASH    = 46, /* a = path length, path follows; status = file size, then its SHA-1 (20 bytes) */
-    RC_CMD_SWAP    = 47, /* a = length of "NEW\nNAME\nOLD": NAME becomes OLD and NEW becomes NAME */
+    RC_CMD_AUTH    = 48, /* Wi-Fi only, see RC_AUTH_* below */
+    RC_CMD_SWAP    = 47,/* a = length of "NEW\nNAME\nOLD": NAME becomes OLD and NEW becomes NAME */
 };
 
 enum { RC_FREEZE_ADD = 0, RC_FREEZE_REMOVE = 1, RC_FREEZE_CLEAR = 2, RC_FREEZE_LIST = 3 };
@@ -228,6 +229,24 @@ typedef struct {
 #define RC_ERR_STORAGE      (-21)
 /* a write to the PSP's own flash (flash0: flash1: ...) refused: no setting turns this off */
 #define RC_ERR_PROTECTED    (-22)
+/*
+ * pspdb.ini has a password= and this Wi-Fi connection has not proved it knows it. Only PING and
+ * AUTH are served before that (PING's text ends in " auth=1" on such a PSP). The request's data
+ * is read and dropped and the connection stays, so a client may log in and ask again.
+ *
+ * RC_CMD_AUTH, a = RC_AUTH_HELLO: status 0 and 16 bytes, new for each HELLO; status RC_AUTH_NONE
+ *   and no data when the PSP has no password.
+ * a = RC_AUTH_PROOF, b = 20, then HMAC-SHA1(password, those 16 bytes): status 0, the connection
+ *   may use every command; RC_AUTH_NONE without a password; RC_ERR_AUTH after a second, and the
+ *   PSP closes the connection.
+ * A plugin older than 2.13 answers -1 (no such command) and needs no password. USB never asks.
+ */
+#define RC_ERR_AUTH         (-23)
+#define RC_AUTH_HELLO       0
+#define RC_AUTH_PROOF       1
+#define RC_AUTH_NONE        1
+#define RC_AUTH_NONCE       16
+#define RC_AUTH_DIGEST      20
 /* GET of a file of 2 GB or more: its size does not fit the status (the system's "file too large") */
 #define RC_ERR_TOO_BIG      ((int)0x8001001B)
 

@@ -217,10 +217,91 @@ static void profiles(void)
     CHECK(rc_pick_profile(&l, ssid, name, saved, 0) == 1);          /* nothing saved at all */
 }
 
+#include "../../plugin/common/rc_auth.h"
+
+static void sha1(const unsigned char *d, unsigned int n, unsigned char out[20])
+{
+    unsigned int h[5] = { 0x67452301, 0xEFCDAB89, 0x98BADCFE, 0x10325476, 0xC3D2E1F0 }, w[80];
+    unsigned char m[256];
+    unsigned int len = n + 1, i, t;
+    memset(m, 0, sizeof(m));
+    memcpy(m, d, n);
+    m[n] = 0x80;
+    while (len % 64 != 56) len++;
+    for (i = 0; i < 4; i++) m[len + 4 + i] = (unsigned char)((n * 8) >> (24 - 8 * i));
+    len += 8;
+    for (d = m; len; d += 64, len -= 64) {
+        unsigned int a = h[0], b = h[1], c = h[2], e = h[4], f = h[3];
+        for (t = 0; t < 16; t++) w[t] = (unsigned int)d[4 * t] << 24 | d[4 * t + 1] << 16 | d[4 * t + 2] << 8 | d[4 * t + 3];
+        for (; t < 80; t++) { unsigned int x = w[t - 3] ^ w[t - 8] ^ w[t - 14] ^ w[t - 16]; w[t] = x << 1 | x >> 31; }
+        for (t = 0; t < 80; t++) {
+            unsigned int k = t < 20 ? 0x5A827999 : t < 40 ? 0x6ED9EBA1 : t < 60 ? 0x8F1BBCDC : 0xCA62C1D6;
+            unsigned int g = t < 20 ? (b & c) | (~b & f) : t < 40 || t >= 60 ? b ^ c ^ f : (b & c) | (b & f) | (c & f);
+            unsigned int x = (a << 5 | a >> 27) + g + e + k + w[t];
+            e = f; f = c; c = b << 30 | b >> 2; b = a; a = x;
+        }
+        h[0] += a; h[1] += b; h[2] += c; h[3] += f; h[4] += e;
+    }
+    for (i = 0; i < 20; i++) out[i] = (unsigned char)(h[i / 4] >> (24 - 8 * (i % 4)));
+}
+
+/* who may connect over Wi-Fi: allow= and password= of the ini */
+static void auth(void)
+{
+    static const unsigned char rfc2202[20] = { 0xef, 0xfc, 0xdf, 0x6a, 0xe5, 0xeb, 0x2f, 0xa2, 0xd2, 0x74,
+                                               0x16, 0xd5, 0xf1, 0x84, 0xdf, 0x9c, 0x25, 0x9a, 0x7c, 0x79 };
+    unsigned char out[20];
+    char word[RC_PASSWORD_MAX + 1];
+    unsigned int a, m;
+    int i;
+    rc_allow l;
+    memset(&l, 0, sizeof(l));
+    CHECK(rc_allowed(&l, 0x0A000001));                              /* no list: anybody */
+    rc_allow_add(&l, "192.168.0.10\r");
+    rc_allow_add(&l, " 10.1.0.0/16");
+    CHECK(l.n == 2 && !l.bad);
+    CHECK(rc_allowed(&l, 0xC0A8000A) && !rc_allowed(&l, 0xC0A8000B));
+    CHECK(rc_allowed(&l, 0x0A01FFFE) && !rc_allowed(&l, 0x0A020001));
+    rc_allow_add(&l, "192.168.0");
+    rc_allow_add(&l, "1.2.3.4/33");
+    rc_allow_add(&l, "1.2.3.400");
+    rc_allow_add(&l, "1.2.3.4x");
+    CHECK(l.n == 2 && l.bad == 4);
+    memset(&l, 0, sizeof(l));
+    rc_allow_add(&l, "nonsense");                                   /* a typo must not open the door */
+    CHECK(l.on && !rc_allowed(&l, 0xC0A8000A));
+    memset(&l, 0, sizeof(l));
+    rc_allow_add(&l, "0.0.0.0/0");
+    CHECK(rc_allowed(&l, 0xC0A8000A) && rc_ip_parse("8.8.8.8/0", &a, &m) == 0 && !a && !m);
+    for (i = 0; i < RC_ALLOW_MAX + 2; i++) rc_allow_add(&l, "1.1.1.1");
+    CHECK(l.n == RC_ALLOW_MAX && l.bad == 3);
+
+    CHECK(rc_password_set(word, "  two words \r\n") == 0 && !strcmp(word, "two words"));
+    CHECK(rc_password_set(word, "\r") == 0 && !word[0]);
+    {
+        char longest[RC_PASSWORD_MAX + 4];
+        memset(longest, 'x', sizeof(longest));
+        longest[RC_PASSWORD_MAX] = ' ';
+        longest[RC_PASSWORD_MAX + 1] = 0;
+        CHECK(rc_password_set(word, longest) == 0 && strlen(word) == RC_PASSWORD_MAX);
+        longest[RC_PASSWORD_MAX] = 'x';
+        CHECK(rc_password_set(word, longest) < 0 && strlen(word) == RC_PASSWORD_MAX);    /* cut: nobody gets in */
+    }
+    /* a key typed loosely must not leave the door open */
+    CHECK(rc_key_is("allow", "allow") && rc_key_is("Allow ", "allow") && rc_key_is(" \tPASSWORD\t", "password"));
+    CHECK(rc_key_is("\xEF\xBB\xBF" "allow", "allow"));
+    CHECK(!rc_key_is("allowed", "allow") && !rc_key_is("allo", "allow") && !rc_key_is("#allow", "allow"));
+    rc_auth_proof("Jefe", (const unsigned char *)"what do ya want for nothing?", 28, out, sha1);
+    CHECK(rc_auth_same(out, rfc2202, 20));
+    out[19] ^= 1;
+    CHECK(!rc_auth_same(out, rfc2202, 20));
+}
+
 int main(void)
 {
     int i, n, total, none = 0;
     profiles();
+    auth();
 
     /* a good list: kept after the first boot */
     cut_at = 0;

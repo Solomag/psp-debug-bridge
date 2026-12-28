@@ -26,6 +26,7 @@ PSP_MODULE_INFO("PspdbNet", 0, 2, 0);
 /* kernel part (PspdbLib.S stubs) */
 #include "rc_lib.h"
 #include "wifi_profiles.h"
+#include "rc_auth.h"
 
 
 static char g_dir[128] = "ms0:/SEPLUGINS/pspdb/";
@@ -56,7 +57,9 @@ static struct {
     int net_priority;
     int pool_kb;
     rc_ssids ssids;    /* try the profiles with these SSIDs (or profile names) */
-} cfg = { 0, RC_TCP_PORT, 0x30, 0x30, 64, { 0 } };
+    rc_allow allow;    /* the addresses that may connect; none named: any */
+    char password[RC_PASSWORD_MAX + 1];    /* "" = none asked */
+} cfg = { 0, RC_TCP_PORT, 0x30, 0x30, 64, { 0 }, { { 0 }, { 0 }, 0, 0, 0 }, "" };
 
 /* ------------------------------------------------------------------ */
 
@@ -102,6 +105,16 @@ static void read_config(void)
             *eq = 0;
             int v = atoi(eq + 1);
             if (!strcmp(line, "ssid")) rc_ssid_add(&cfg.ssids, eq + 1);
+            else if (rc_key_is(line, "allow")) {
+                int bad = cfg.allow.bad;
+                rc_allow_add(&cfg.allow, eq + 1);
+                if (cfg.allow.bad != bad)
+                    log_msg("pspdb.ini: allow=%.40s not understood (a.b.c.d or a.b.c.d/bits, %d lines at most): "
+                            "only the other allow= lines let anybody in", eq + 1, RC_ALLOW_MAX);
+            } else if (rc_key_is(line, "password")) {
+                if (rc_password_set(cfg.password, eq + 1) < 0)
+                    log_msg("pspdb.ini: password= is longer than %d bytes: nobody can log in", RC_PASSWORD_MAX);
+            }
             else if (!strcmp(line, "wifi")) cfg.wifi = v;
             else if (!strcmp(line, "port") && v > 0) cfg.port = v;
             else if (!strcmp(line, "priority") && v > 0) cfg.priority = v;
@@ -893,29 +906,116 @@ static const char *cmd_link(void) { return "wifi"; }
 static int cmd_status_text(char *buf, int max)
 {
     int st = rcStatus();
-    return snprintf(buf, max, "%s %s link=wifi mode=%s game=%s ip=%s net=%s hooks=%d vsh=%d part=%d free=%uKB usb=%s",
+    return snprintf(buf, max, "%s %s link=wifi mode=%s game=%s ip=%s net=%s hooks=%d vsh=%d part=%d free=%uKB usb=%s%s",
                     RC_PRODUCT, RC_VERSION, cmd_mode(), g_game, g_ip, cmd_net(), st & 0xFF, (st & RC_STATUS_VSH) != 0,
-                    g_partition, cmd_free_kb(), rc_usb_state_name(st >> RC_STATUS_USB_SHIFT & 15));
+                    g_partition, cmd_free_kb(), rc_usb_state_name(st >> RC_STATUS_USB_SHIFT & 15),
+                    cfg.password[0] ? " auth=1" : "");
 }
 
 static int cmd_usb(int mode) { return rcUsbMode(mode); }
 
 #include "cmds.c"
 
-static void serve_client(int c)
+/* ------------------------------------------------------------------ */
+/* who may connect (rc_auth.h)                                         */
+/* ------------------------------------------------------------------ */
+
+#define AUTH_WINDOW_S 15u       /* from connecting to logged in */
+
+static void auth_sha1(const unsigned char *data, unsigned int size, unsigned char digest[20])
+{
+    sceKernelUtilsSha1Digest((u8 *)data, size, digest);
+}
+
+/* 16 bytes nobody saw before: the clock to the microsecond, a count, and all the earlier ones */
+static void auth_nonce(unsigned char out[RC_AUTH_NONCE])
+{
+    static struct { unsigned char last[20]; SceInt64 now; unsigned int count, tick; } seed;
+    seed.now = sceKernelGetSystemTimeWide();
+    seed.tick = sceKernelGetSystemTimeLow() ^ (unsigned int)sceKernelMaxFreeMemSize();
+    seed.count++;
+    auth_sha1((const unsigned char *)&seed, sizeof(seed), seed.last);
+    memcpy(out, seed.last, RC_AUTH_NONCE);
+    auth_sha1(seed.last, sizeof(seed.last), seed.last);     /* what went out does not tell the next one */
+}
+
+/* a stranger's tries must not fill the log: one line a minute */
+static void auth_log(const char *what, unsigned int addr)
+{
+    static unsigned int last;
+    unsigned int now = sceKernelGetSystemTimeLow();
+    if (last && now - last < 60u * 1000 * 1000) return;
+    last = now | 1;
+    log_msg("%s %d.%d.%d.%d", what, addr >> 24, addr >> 16 & 255, addr >> 8 & 255, addr & 255);
+}
+
+/* RC_CMD_AUTH. 1: this connection is let in now, 0: not (yet), < 0: drop it */
+static int auth_cmd(const rc_req *q, unsigned char nonce[RC_AUTH_NONCE], int *asked, unsigned int from)
+{
+    unsigned char got[RC_AUTH_DIGEST], want[RC_AUTH_DIGEST];
+    if (q->a == RC_AUTH_HELLO) {
+        if (!cfg.password[0]) return send_resp(RC_AUTH_NONE, 0) < 0 ? -1 : 1;
+        auth_nonce(nonce);
+        *asked = 1;
+        if (send_resp(0, RC_AUTH_NONCE) < 0 || tx_send(nonce, RC_AUTH_NONCE) < 0) return -1;
+        return 0;
+    }
+    if (q->a != RC_AUTH_PROOF || q->b != RC_AUTH_DIGEST) { send_resp(-2, 0); return -1; }
+    if (tx_recv(got, sizeof(got), 2000) < 0) return -1;
+    if (!cfg.password[0]) return send_resp(RC_AUTH_NONE, 0) < 0 ? -1 : 1;
+    rc_auth_proof(cfg.password, nonce, RC_AUTH_NONCE, want, auth_sha1);
+    if (*asked && rc_auth_same(got, want, sizeof(got))) {
+        *asked = 0;
+        return send_resp(0, 0) < 0 ? -1 : 1;
+    }
+    *asked = 0;                     /* one try for each 16 bytes, and a second's wait for each try */
+    auth_log("wrong password from", from);
+    nap(1000);
+    send_resp(RC_ERR_AUTH, 0);
+    return -1;
+}
+
+static void serve_client(int c, unsigned int from)
 {
     rc_req q;
+    unsigned char nonce[RC_AUTH_NONCE];
+    int authed = !cfg.password[0], asked = 0;
+    unsigned int born = sceKernelGetSystemTimeLow();
     g_client = c;
     for (;;) {
+        /*
+         * One client at a time: somebody who does not log in must not keep the others out. They
+         * get AUTH_WINDOW_S in all, pings or not, and a request arrives whole in 2 s or not at all.
+         */
+        int idle_s = 30;
+        if (!authed) {
+            unsigned int age_s = (sceKernelGetSystemTimeLow() - born) / 1000000u;
+            if (age_s >= AUTH_WINDOW_S) break;
+            idle_s = AUTH_WINDOW_S - age_s < 5 ? (int)(AUTH_WINDOW_S - age_s) : 5;
+        }
         if (g_shared) {
             /* the program may take its network down: check each second, let go at once */
             int t, ready = 0;
-            for (t = 0; t < 30 && !ready && shared_up(); t++)
+            for (t = 0; t < idle_s && !ready && shared_up(); t++)
                 ready = wait_fd(c, SCE_NET_INET_POLLIN, 1000);
             if (ready <= 0) break;
+        } else if (!authed && wait_fd(c, SCE_NET_INET_POLLIN, idle_s * 1000) <= 0) {
+            break;
         }
-        if (recv_all(c, &q, sizeof(q), 30000) < 0) break;
+        if (recv_all(c, &q, sizeof(q), authed ? 30000 : 2000) < 0) break;
         if (q.magic != RC_REQ_MAGIC) { send_resp(-2, 0); break; }
+        if (q.cmd == RC_CMD_AUTH) {
+            int r = auth_cmd(&q, nonce, &asked, from);
+            if (r < 0) break;
+            if (r > 0) authed = 1;
+            continue;
+        }
+        if (!authed && q.cmd != RC_CMD_PING) {
+            /* a path is read past, so that the answer arrives; a file is not waited for */
+            if (payload_size(&q) > 2 * CMD_PATH_MAX) { send_resp(RC_ERR_AUTH, 0); break; }
+            if (skip_payload(&q) < 0 || send_resp(RC_ERR_AUTH, 0) < 0) break;
+            continue;
+        }
         int r = cmd_dispatch(&q);
         if (r < 0) break;
     }
@@ -977,7 +1077,7 @@ static void answer_discovery(int u)
     struct sockaddr_in from;
     socklen_t fl = sizeof(from);
     int n = (int)sceNetInetRecvfrom(u, buf, sizeof(buf) - 1, 0, (struct sockaddr *)&from, &fl);
-    if (n >= 6 && !memcmp(buf, "RCFIND", 6)) {
+    if (n >= 6 && !memcmp(buf, "RCFIND", 6) && rc_allowed(&cfg.allow, ntohl(from.sin_addr.s_addr))) {
         char t[240];
         int k = cmd_status_text(t, sizeof(t));
         sceNetInetSendto(u, t, k, 0, (struct sockaddr *)&from, fl);
@@ -1060,9 +1160,14 @@ static int server_thread(SceSize args, void *argp)
                 socklen_t fl = sizeof(from);
                 int c = sceNetInetAccept(l, (struct sockaddr *)&from, &fl);
                 if (c >= 0) {
-                    int one = 1;
-                    sceNetInetSetsockopt(c, IPPROTO_TCP, 1 /* TCP_NODELAY */, &one, sizeof(one));
-                    serve_client(c);
+                    unsigned int who = ntohl(from.sin_addr.s_addr);
+                    if (rc_allowed(&cfg.allow, who)) {
+                        int one = 1;
+                        sceNetInetSetsockopt(c, IPPROTO_TCP, 1 /* TCP_NODELAY */, &one, sizeof(one));
+                        serve_client(c, who);
+                    } else {
+                        auth_log("not in the allow= list, turned away:", who);
+                    }
                     sceNetInetClose(c);
                 }
             }

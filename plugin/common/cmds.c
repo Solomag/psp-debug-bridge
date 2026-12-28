@@ -583,9 +583,9 @@ static int cmd_ping(void)
 }
 
 /* a command's request payload (path, file bytes) when it is refused: read and drop it */
-static int skip_payload(const rc_req *q)
+/* how many bytes follow a request before its answer */
+static unsigned int payload_size(const rc_req *q)
 {
-    char sink[256];
     unsigned int left = 0;
     switch (q->cmd) {
     case RC_CMD_GETFILE: case RC_CMD_DELETE: case RC_CMD_LIST: case RC_CMD_MKDIR:
@@ -598,6 +598,13 @@ static int skip_payload(const rc_req *q)
     case RC_CMD_MACRO:
         left = q->a == RC_MACRO_LOAD ? q->c : 0; break;
     }
+    return left;
+}
+
+static int skip_payload(const rc_req *q)
+{
+    char sink[256];
+    unsigned int left = payload_size(q);
     while (left) {
         int n = left > sizeof(sink) ? (int)sizeof(sink) : (int)left;
         if (tx_recv(sink, n, 30000) < 0) return -1;

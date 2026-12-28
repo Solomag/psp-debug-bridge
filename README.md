@@ -174,6 +174,7 @@ Settings in `pspdb.ini`:
 | `ssid`, `wifi` | which saved Wi-Fi connection to use; up to four `ssid=` lines are tried in order, two tries each (see Without a router) |
 | `games`, `game_delay`, `min_memory_kb`, `partition` | network in games |
 | `homebrew`, `homebrew_delay`, `homebrew_reserve_kb`, `exclude` | network in homebrew |
+| `allow`, `password` | who may use the Wi-Fi link: the only addresses let in (up to 8 `allow=` lines, `192.168.0.10` or `192.168.0.0/24`), and a word every client must know (`pspdb password WORD` on the PC). Neither set: anybody on the network. Not encryption, see [SECURITY.md](SECURITY.md) |
 | `battery_log` | seconds between lines of `battery.csv`; 0 turns the log off |
 | `crash_log` | 1: write `crash.log` on a crash (not when another debugger such as PSPLink set its handler first); 2: even then; 0: off |
 | `watchdog` | 1: a hung PSP switches itself off and on again (see Unattended PSP); 0: off |
@@ -235,7 +236,7 @@ expect ref/level.png max=2 ignore=0,0,80,12    # up to 2 % may differ; skip an F
 exit
 ```
 
-`pspdb test scenario.txt --update` saves the reference pictures, each once the screen has not changed for 2 s (or after `within`); if your program reacts later than that, add a `sleep`, and look at the pictures before you trust them. `expect` takes `tolerance=16` (per colour channel), `max=0.5` (% of the pixels), `within=10` (seconds to keep trying), `ignore=x,y,w,h`. Every other line is a `pspdb` command. Results go to `test-out/scenario/` (`--out`): `result.json`, and for a failed picture `*.actual.png` and `*.diff.png` (differences in red).
+`pspdb test scenario.txt --update` saves the reference pictures, each once the screen has not changed for 2 s (or after `within`); if your program reacts later than that, add a `sleep`, and look at the pictures before you trust them. `expect` takes `tolerance=16` (per colour channel), `max=0.5` (% of the pixels), `within=10` (seconds to keep trying), `ignore=x,y,w,h`. Every other line is a `pspdb` command. Results go to `test-out/scenario/` (`--out`): `result.json`, the same as a JUnit report in `junit.xml` (a test case per line of the scenario; CI services show it), and for a failed picture `*.actual.png` and `*.diff.png` (differences in red).
 
 ## Build
 
@@ -269,7 +270,7 @@ Please open an issue with the output of `pspdb info`, the PSP model, the firmwar
 ## Known limits
 
 - One PC client per link.
-- No login: anyone on the PSP's Wi-Fi network or cable can use it (see [SECURITY.md](SECURITY.md)). `put`, `copy`, `rm` and `mkdir` refuse the PSP's own flash (`flash0:`, `flash1:`, ...).
+- No login unless you set one: anyone on the PSP's Wi-Fi network or cable can use it; `allow=` and `password=` in `pspdb.ini` limit the Wi-Fi side, without encrypting anything (see [SECURITY.md](SECURITY.md)). `put`, `copy`, `rm` and `mkdir` refuse the PSP's own flash (`flash0:`, `flash1:`, ...).
 - Over USB in a game, Wi-Fi stays off for that run (with `usb_skips_wifi=1`); unplugging does not bring it up.
 - `pspdb usb storage` works in the XMB only.
 - With PSPLink, HOME does not leave it (leave with `pspdb exit` or pspsh's `exit`), and with a PSPLink older than 26 December 2026 a restarted usbhostfs_pc needs a cable replug on Windows (see With PSPLink).

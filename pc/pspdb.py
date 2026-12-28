@@ -88,6 +88,9 @@ Usage (python -X utf8 pspdb.py ...):
   pspdb usb storage             XMB only: the Memory Stick becomes a USB drive on the PC
                                 (the debug link is off meanwhile; file commands are refused)
   pspdb usb back                back to the debug link (goes over Wi-Fi; unplugging the cable works too)
+  pspdb password [WORD|-]       the word asked by a PSP with password= in its pspdb.ini (Wi-Fi): remember it
+                                on this PC (in pspdb.json, as plain text), - forgets it; without WORD: is one
+                                set? The PSPDB_PASSWORD variable is used first
   pspdb script FILE             run pspdb commands from a file, one per line; # starts a comment;
                                 stops at the first error. Also: sleep S (seconds, may be 0.5)
 
@@ -109,6 +112,8 @@ Buttons: x o s t (or cross circle square triangle, ✕ ○ □ △), l r start s
 from __future__ import annotations
 
 import argparse
+import hashlib
+import hmac
 import json
 import os
 import re
@@ -133,6 +138,8 @@ CMD_DELETE, CMD_LIST, CMD_MKDIR, CMD_INFO, CMD_REBOOT, CMD_RUN, CMD_SCREEN = 8, 
 CMD_PS, CMD_LOAD, CMD_PAD, CMD_FPS, CMD_USB, CMD_COPY, CMD_SYNC = 15, 16, 17, 18, 19, 20, 21
 CMD_MEM, CMD_PEEK, CMD_TRACE, CMD_POKE, CMD_FREEZE, CMD_MACRO = 22, 23, 24, 25, 26, 27
 CMD_DELTA = 28
+CMD_AUTH = 48
+AUTH_HELLO, AUTH_PROOF, AUTH_NONE = 0, 1, 1
 MACRO_STATUS, MACRO_RECORD, MACRO_STOP, MACRO_PLAY, MACRO_READ, MACRO_LOAD = 0, 1, 2, 3, 4, 5
 MACRO_IDLE, MACRO_RECORDING, MACRO_PLAYING = 0, 1, 2
 FREEZE_ADD, FREEZE_REMOVE, FREEZE_CLEAR, FREEZE_LIST = 0, 1, 2, 3
@@ -149,8 +156,8 @@ USB_ERRORS = {-1: "bad mode", -2: "storage mode works in the XMB only (quit the 
               -4: "no USB cable in the PSP",
               -5: "the XMB's USB Connection or the Camera app has the port: leave it on the PSP first",
               -6: "PSPLink has the USB port (pspdb uses its connection)"}
-ERR_BUSY, ERR_STORAGE, ERR_PROTECTED = -20, -21, -22
-PC_VERSION = "2.12.3"     # the plugin version this tool was released with (tools/package.sh checks it)
+ERR_BUSY, ERR_STORAGE, ERR_PROTECTED, ERR_AUTH = -20, -21, -22, -23
+PC_VERSION = "2.13.0"     # the plugin version this tool was released with (tools/package.sh checks it)
 USB_VID, USB_PID = 0x054C, 0x01CE
 USB_EP_IN, USB_EP_OUT, USB_PACKET = 0x81, 0x02, 64
 USB_REQ_RESET, USB_RESET_ACK = 1, -30
@@ -243,6 +250,11 @@ def load_state() -> dict:
         if isinstance(st, dict):
             return st
     return {}
+
+
+def password() -> str:
+    """The word for a PSP with password= in its ini: the environment first, then `pspdb password`."""
+    return (os.environ.get("PSPDB_PASSWORD") or str(load_state().get("password") or "")).strip(" \t")   # as the PSP reads its ini
 
 
 def save_state(key: str, value: object) -> None:
@@ -757,6 +769,27 @@ class Psp:
                     print(f"note: {e}; using Wi-Fi", file=sys.stderr)
                     self.warned = True
         self.link = self._connect_tcp()
+        self.last_io = time.monotonic()     # new: not the idle link that request() would drop
+        self._login()
+
+    def _login(self) -> None:
+        """Wi-Fi: prove to a PSP with password= that we know the word (it is not sent itself)."""
+        word = password()
+        if not word:
+            return                  # a PSP that wants one says so at the first command
+        st, nonce = self.request(CMD_AUTH, AUTH_HELLO)
+        if st != 0 or len(nonce) != 16:
+            return                  # no password on the PSP (AUTH_NONE), or a plugin before 2.13 (-1)
+        proof = hmac.new(word.encode("utf-8"), nonce, hashlib.sha1).digest()
+        try:
+            st, _ = self.request(CMD_AUTH, AUTH_PROOF, len(proof), extra=proof)
+        except PspError as e:
+            if getattr(e, "refused", False):
+                raise
+            raise PspError("the PSP closed the connection at the password")
+        if st < 0:
+            self.close()
+            raise PspError(f"login failed on the PSP: {st}")
 
     def _connect_tcp(self) -> TcpLink:
         last: Exception | None = None
@@ -827,6 +860,15 @@ class Psp:
             raise PspError("refused: pspdb does not write to the PSP's own flash (flash0: flash1: ...)")
         if st == ERR_STORAGE:
             raise StorageMode(STORAGE_TEXT)
+        if st == ERR_AUTH:
+            wrong = cmd == CMD_AUTH
+            self.close()
+            e = PspError("wrong password for this PSP (password= in its pspdb.ini): `pspdb password WORD`" if wrong else
+                         "this PSP asks for a password (password= in its pspdb.ini): `pspdb password WORD`, "
+                         "or set PSPDB_PASSWORD" if not password() else
+                         "the PSP did not take the password; is the plugin older than 2.13?")
+            e.refused = True
+            raise e
         return st, data
 
     def _reply(self) -> tuple[int, bytes]:
@@ -856,9 +898,9 @@ class Psp:
                 return self.request(cmd, *args)
             except StorageMode:
                 raise
-            except (OSError, PspError):
+            except (OSError, PspError) as e:
                 self.close()
-                if attempt == 2:
+                if attempt == 2 or getattr(e, "refused", False):    # the password: once is enough
                     raise
                 time.sleep(1)
         raise AssertionError
@@ -1040,9 +1082,9 @@ class Psp:
             try:
                 st, data = self.request(CMD_GETFILE, len(enc), extra=enc)
                 break
-            except (OSError, PspError):
+            except (OSError, PspError) as e:
                 self.close()
-                if attempt == 2:
+                if attempt == 2 or getattr(e, "refused", False):
                     raise
                 time.sleep(1)
         if st < 0:
@@ -1953,7 +1995,7 @@ def make_parser() -> argparse.ArgumentParser:
     ap.add_argument("--module", default="", help="symbolize, profile: the module your ELF is")
     ap.add_argument("--db", help="cheat: the CWCheat database to add the code to")
     ap.add_argument("--elf", help="test, profile: your unstripped ELF, to name functions")
-    ap.add_argument("--out", help="test: folder for result.json and pictures (default test-out/NAME); profile: file")
+    ap.add_argument("--out", help="test: folder for result.json, junit.xml and pictures (default test-out/NAME); profile: file")
     ap.add_argument("--rate", type=int, default=1000, help="profile: samples per second")
     ap.add_argument("--thread", default="", help="profile: only threads whose name contains this")
     ap.add_argument("--timeout", type=float, help="test: seconds for the whole test")
@@ -2219,6 +2261,7 @@ def run_test(o: argparse.Namespace) -> int:
     psp = Psp(o.ip, o.link)
     try:
         (out / "result.json").unlink(missing_ok=True)   # an old "passed" must not outlive this run
+        (out / "junit.xml").unlink(missing_ok=True)
         lines = script_lines(scenario.read_text(encoding="utf-8-sig"))
         test = psptest.Test(scenario, lines, psp, lambda words: run_line(psp, words, o.ms), png,
                             lambda elf, text: pspsym.symbolize(elf, text, o.module), out,
@@ -2345,8 +2388,9 @@ def command(p: "Psp", cmd: str, args: list[str], ms: int) -> int:
     if cmd in ("shot", "put", "get", "rm", "run", "load", "view", "video", "press", "info", "ls", "mkdir") and not Psp._version_warned:
         try:
             p.ping1()           # one cheap round trip: warns when plugin and tool are from different releases
-        except (PspError, OSError):
-            pass
+        except (PspError, OSError) as e:
+            if getattr(e, "refused", False):    # the password: the command would only fail the same way
+                raise
     if cmd == "ping":
         print(p.ping())
     elif cmd == "shot":
@@ -2716,6 +2760,25 @@ def main(argv: list[str]) -> int:
         for ip, info in hits:
             print(ip, info)
         save_ip(hits[0][0])
+        return 0
+
+    if o.cmd == "password":                 # this PC's own setting: no PSP needed
+        if len(o.args) > 1:
+            print("error: usage: pspdb password [WORD|-]", file=sys.stderr)
+            return 1
+        if o.args:
+            word = None if o.args[0] == "-" else o.args[0].strip(" \t")
+            if word is not None and not 0 < len(word.encode("utf-8")) <= 63:
+                print("error: the PSP takes a password of 1 to 63 bytes", file=sys.stderr)
+                return 1
+            save_state("password", word)
+            if load_state().get("password") != word:
+                print(f"error: cannot write {STATE_FILE}", file=sys.stderr)
+                return 1
+            print("forgotten" if word is None else f"remembered in {STATE_FILE} (plain text)")
+        else:
+            print("from PSPDB_PASSWORD" if os.environ.get("PSPDB_PASSWORD") else
+                  "set" if load_state().get("password") else "not set")
         return 0
 
     if o.host0:

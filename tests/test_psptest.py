@@ -138,10 +138,45 @@ class Run(unittest.TestCase):
         out = self.dir / "res"
         out.mkdir()
         (out / "result.json").write_text('{"result": "passed"}', "utf-8")
+        (out / "junit.xml").write_text("<testsuite/>", "utf-8")
         o = pspdb.make_parser().parse_args(["--out", str(out), "test", str(self.dir / "missing.txt")])
         with contextlib.redirect_stderr(io.StringIO()):
             self.assertEqual(pspdb.run_test(o), psptest.SETUP)
         self.assertFalse((out / "result.json").exists())
+        self.assertFalse((out / "junit.xml").exists())
+
+    def junit(self):
+        import xml.etree.ElementTree as ET
+        return ET.parse(self.dir / "out" / "junit.xml").getroot()
+
+    def test_junit_report(self):
+        self.run_test("press x\nexpect ref.png within=0\n")
+        suite = self.junit()
+        self.assertEqual((suite.get("name"), suite.get("tests"), suite.get("failures"), suite.get("errors")),
+                         ("s", "2", "0", "0"))
+        self.assertEqual([c.get("name") for c in suite], ["line 1: press x", "line 2: expect ref.png within=0"])
+
+        def fail():
+            raise RuntimeError('no "such" <file> & more\nsecond line')
+        self.psp.on["run"] = fail
+        self.run_test("press x\nrun ms0:/x\npress o\nsleep 0\n")
+        suite = self.junit()
+        self.assertEqual((suite.get("tests"), suite.get("failures"), suite.get("skipped")), ("4", "1", "2"))
+        self.assertIn('no "such" <file> & more\nsecond line', suite[1].find("failure").get("message"))
+        self.assertEqual([c.find("skipped") is not None for c in suite], [False, False, True, True])
+
+        self.psp.on.clear()
+        self.psp.on["press"] = lambda: setattr(self.psp, "log", OLD + NEW)
+        self.run_test("press x\nexpect ref.png\n", elf=str(ELF))
+        suite = self.junit()
+        self.assertEqual((suite.get("errors"), suite.get("failures")), ("1", "0"))
+        self.assertIn("leaf_crash", suite.find("testcase/error").text)
+
+        self.psp.dead = True
+        self.run_test("press x\n")
+        suite = self.junit()
+        self.assertEqual((suite.get("errors"), suite.get("skipped")), ("1", "1"))
+        self.assertIn("cannot reach the PSP", suite.find("testcase/error").get("message"))
 
     def test_old_crash_is_not_ours(self):
         self.assertEqual(self.run_test("press x\n")[0], psptest.PASSED)

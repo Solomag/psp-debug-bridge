@@ -24,6 +24,7 @@ import time
 import zlib
 from pathlib import Path
 from typing import Callable
+from xml.sax.saxutils import escape
 
 PASSED, FAILED, CRASHED, TIMEOUT, SETUP = range(5)
 RESULT_NAME = {PASSED: "passed", FAILED: "failed", CRASHED: "crashed", TIMEOUT: "timeout", SETUP: "error"}
@@ -140,6 +141,44 @@ def parse_expect(words: list[str]) -> dict:
         except ValueError:
             raise ScenarioError(f"expect: bad option {word!r}") from None
     return o
+
+
+def junit(result: dict, left: list[str] = ()) -> str:
+    """result.json as a JUnit report, the format CI services show: a test case per step of the
+    scenario (those after a failure are skipped), one more for a crash or for a test that never began."""
+    def attr(s: object) -> str:
+        s = "".join(c if c in "\t\n" or " " <= c < "\ufffe" and not "\ud800" <= c <= "\udfff" else "?" for c in str(s))
+        return escape(s, {'"': "&quot;", "\n": "&#10;", "\t": "&#9;"})
+
+    name = Path(result["scenario"]).stem
+    cases, failures, errors = [], 0, 0
+    for s in result["steps"]:
+        head = f'<testcase classname="{attr(name)}" name="{attr("line %d: %s" % (s["line"], s["command"]))}"' \
+               f' time="{s["seconds"]}"'
+        if s["ok"]:
+            cases.append(head + "/>")
+        else:
+            failures += 1
+            cases.append(f'{head}><failure message="{attr(s["detail"] or result["result"])}"/></testcase>')
+    for command in left:
+        cases.append(f'<testcase classname="{attr(name)}" name="{attr(command)}"><skipped/></testcase>')
+    crash = result.get("crash")
+    if crash:
+        errors += 1
+        text = str(crash.get("log", ""))
+        for c in (crash.get("stack") or {}).get("crashes", []):     # pspsym's result: the functions by name
+            text += "\n" + "\n".join(f"  {f.get('function') or '?'} {f.get('file') or ''}:{f.get('line') or ''}"
+                                     for f in c.get("frames", []))
+        cases.append(f'<testcase classname="{attr(name)}" name="no crash"><error message="a program crashed">'
+                     f'{attr(text)}</error></testcase>')
+    elif result["result"] != "passed" and not failures:      # never began, or failed at the end
+        errors += 1
+        cases.append(f'<testcase classname="{attr(name)}" name="{attr(result["result"])}">'
+                     f'<error message="{attr(result["error"] or result["result"])}"/></testcase>')
+    seconds = round(sum(s["seconds"] for s in result["steps"]), 2)
+    return ('<?xml version="1.0" encoding="UTF-8"?>\n'
+            f'<testsuite name="{attr(name)}" tests="{len(cases)}" failures="{failures}" errors="{errors}"'
+            f' skipped="{len(left)}" time="{seconds}">\n' + "".join(f"  {c}\n" for c in cases) + "</testsuite>\n")
 
 
 class Test:
@@ -289,6 +328,8 @@ class Test:
     def save(self) -> None:
         self.out.mkdir(parents=True, exist_ok=True)
         (self.out / "result.json").write_text(json.dumps(self.result, indent=1), "utf-8")
+        left = [" ".join(words) for _, words in self.lines[len(self.steps):]]
+        (self.out / "junit.xml").write_text(junit(self.result, left), "utf-8")
 
     def finish(self, code: int, error: str | None) -> int:
         self.result.update(result=RESULT_NAME[code], exit_code=code, crash=self.crash, error=error)

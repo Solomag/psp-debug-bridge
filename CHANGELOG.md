@@ -2,6 +2,13 @@
 
 Full release notes are on the [Releases](../../releases) page. Updating: copy `SEPLUGINS/pspdb/` over the old one (keep your own `pspdb.ini`) and reboot the PSP; take `pc/` from the same release.
 
+## 2.13.0
+The Wi-Fi link can be limited. Update both the plugin and `pc/`; with neither setting nothing changes, and old and new versions of the plugin, the PC tool and the app work with each other.
+- `allow=` in `pspdb.ini`: the only addresses that may connect over Wi-Fi (`192.168.0.10`, or `192.168.0.0/24`; up to 8 lines). Others are turned away and do not find the PSP by search. A line the plugin cannot read lets nobody in and is named in `pspdb.log`. A client that does not log in is dropped after 15 seconds.
+- `password=` in `pspdb.ini`: a word every Wi-Fi client has to know (up to 63 bytes; plain Latin letters and digits are the safe choice, other letters only if the ini is saved as UTF-8). On the PC: `pspdb password WORD` (kept in `pspdb.json`), or the `PSPDB_PASSWORD` variable; the Android app (0.3.0) asks for it. The word is not sent over the network; nothing else is encrypted, see SECURITY.md. `ping` is still answered to everybody and shows `auth=1`. The USB link does not ask.
+- `pspdb test` also writes `junit.xml` next to `result.json`: the same result as a JUnit report, a test case per line of the scenario, for CI services that show such reports.
+- A PC tool or app older than this cannot use a PSP with `password=`: every command but `ping` is refused with error -23.
+
 ## 2.12.3
 The rest of the fixes from the review. Update both the plugin and `pc/`.
 - A changed `PLUGINS.TXT` was taken back at the next boot when the PSP was switched off, or put to sleep, in the first 20 seconds of a working XMB. The power switch now starts the check over at the next boot, as long as the XMB was drawing just then. A black or frozen screen that is switched off by hand still takes the old list back.

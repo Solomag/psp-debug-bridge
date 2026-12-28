@@ -35,6 +35,9 @@ class FakePsp:
     def frame(self):
         return self.rgb, W, H
 
+    def at(self, path):
+        return path
+
     def list_dir(self, _path):
         if self.dead:
             raise OSError("no answer")

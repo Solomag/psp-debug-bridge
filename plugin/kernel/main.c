@@ -957,6 +957,20 @@ int rcInfo(int *out, int n)
     v[RC_INFO_KFREE_KB]     = (int)(sceKernelPartitionMaxFreeMemSize(PSP_MEMORY_PARTITION_KERNEL) / 1024);
     v[RC_INFO_USB_CHARGE]   = 0;                        /* usb_charge removed */
     v[RC_INFO_XMB_USB_CHARGE] = 0;
+    v[RC_INFO_MODEL]        = sceKernelGetModel();
+    {
+        /* the Wi-Fi address from the PSP's idstorage (leaf 0x44), else from the WLAN driver */
+        unsigned char mac[8];
+        int (*look)(u16, u32, void *, u32) = (void *)sctrlHENFindFunction("sceIdStorage_Service", "sceIdStorage_driver", 0x6FE062D1);
+        int (*wlan)(unsigned char *) = (void *)sctrlHENFindFunction("sceWlan_Driver", "sceWlanDrv", 0x0C622081);
+        int r = -1;
+        memset(mac, 0, sizeof(mac));
+        if (look) r = look(0x44, 0, mac, 6);
+        if (r < 0 && wlan) r = wlan(mac);
+        if (r >= 0 && !(mac[0] | mac[1] | mac[2] | mac[3] | mac[4] | mac[5])) r = -1;
+        v[RC_INFO_MAC_LO] = (int)(mac[0] | mac[1] << 8 | mac[2] << 16 | (u32)mac[3] << 24);
+        v[RC_INFO_MAC_HI] = r < 0 ? -1 : (mac[4] | mac[5] << 8);
+    }
     if (n > RC_INFO_COUNT) n = RC_INFO_COUNT;
     if (n <= 0 || !caller_buf_ok(k1, out, n * 4))
         n = -1;

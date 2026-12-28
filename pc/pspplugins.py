@@ -21,6 +21,16 @@ from pspfiles import Error
 FOLDER = "ms0:/SEPLUGINS"
 LIST = FOLDER + "/PLUGINS.TXT"
 PREV, ARMED, TRYING, FAILED = (LIST + s for s in (".pspdb-prev", ".pspdb-armed", ".pspdb-trying", ".pspdb-failed"))
+
+
+def use_root(root: str) -> None:
+    """PLUGINS.TXT and the plugins are on the drive the plugin runs from (ef0: on a PSP Go started from its storage)"""
+    global FOLDER, LIST, PREV, ARMED, TRYING, FAILED
+    FOLDER = root + "/SEPLUGINS"
+    LIST = FOLDER + "/PLUGINS.TXT"
+    PREV, ARMED, TRYING, FAILED = (LIST + s for s in (".pspdb-prev", ".pspdb-armed", ".pspdb-trying", ".pspdb-failed"))
+
+
 # .pspdb-trying is there for minutes although the XMB works: guard.c could not put the old list back
 HELD = ("If plugins are missing although the XMB works, the PSP could not put the old list back (Memory Stick "
         "full?) and holds them: free some space, then `pspdb plugins rollback`, not `confirm`.")
@@ -284,7 +294,7 @@ def install_cmd(p, text: str, src: str, where: str) -> None:
     if not levels:
         raise Error(USAGE)
     files: dict[str, bytes] = {}
-    if re.match(r"ms0:/", src, re.I):
+    if re.match(r"(ms|ef)0:/", src, re.I):
         target = src
         if not pspfiles.exists(p, target):
             raise Error(f"no {target} on the PSP")
@@ -366,8 +376,8 @@ def remove_cmd(p, text: str, name: str, files: bool) -> None:
     guard = apply(p, text, new)
     print(f"{len(gone)} line(s) of {path} removed")
     if files:
-        if not re.match(r"ms0:/", path, re.I):
-            raise Error(f"{path} is not on the Memory Stick: only the lines are removed")
+        if not re.match(r"(ms|ef)0:/", path, re.I):
+            raise Error(f"{path} is not on the Memory Stick or the PSP's storage: only the lines are removed")
         if pspfiles.exists(p, path):
             save_prx(p, path)
             p.delete(path)
@@ -381,7 +391,7 @@ def gone(p, text: str) -> list[str]:
     """plugins switched on in the list and not on the card. Only for a warning: no answer is no problem"""
     out = []
     for f in dict.fromkeys(re.sub("/+", "/", full(x.path)) for _i, x in lines(text) if x.on and x.path):
-        if not f.lower().startswith("ms0:/") or re.search("[\udc80-\udcff]", f):      # names we cannot compare
+        if not f.lower().startswith(("ms0:/", "ef0:/")) or re.search("[\udc80-\udcff]", f):      # names we cannot compare
             continue
         try:
             if not pspfiles.exists(p, f):
@@ -436,6 +446,7 @@ def run(p, args: list[str]) -> None:
             print(f"no lists on this PC yet ({HISTORY})")
         return
     if op == "confirm" and not rest:
+        use_root(p.root())
         confirm_cmd(p)
         return
     force = op in ("on", "off") and rest[1:] == ["force"]
@@ -444,6 +455,7 @@ def run(p, args: list[str]) -> None:
             or op == "remove" and (len(rest) == 1 or rest[1:] == ["files"])
             or op == "rollback" and len(rest) <= 1):
         raise Error(USAGE)
+    use_root(p.root())
     # rollback: also when the list is gone
     text = "" if op == "rollback" and not pspfiles.exists(p, LIST) else decode(p.get_file(LIST))
     if op == "list":

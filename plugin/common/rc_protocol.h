@@ -13,7 +13,7 @@
 #ifndef RC_PROTOCOL_H
 #define RC_PROTOCOL_H
 
-#define RC_VERSION      "2.14.0"
+#define RC_VERSION      "2.15.0"
 #define RC_PRODUCT      "PSP Debug Bridge"
 
 /* rcNetLoad: the program loaded network modules while we were loading them; still loading after 10 s
@@ -324,6 +324,9 @@ enum {
     RC_INFO_XMB_USB_CHARGE, /* unused: 0 */
     RC_INFO_BATT_FULL_MAH,  /* full capacity the battery reports (mAh), < 0 unreadable */
     RC_INFO_BATT_REMAIN_MAH,/* remaining capacity (mAh) */
+    RC_INFO_MODEL,          /* sceKernelGetModel(): see rc_model.h */
+    RC_INFO_MAC_LO,         /* the Wi-Fi address, bytes 0..3 (little-endian) and 4..5; RC_INFO_MAC_HI < 0: */
+    RC_INFO_MAC_HI,         /* not readable. Only its hash leaves the PSP (id= in INFO) */
     RC_INFO_COUNT
 };
 

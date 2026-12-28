@@ -88,6 +88,23 @@ class PluginsTest(unittest.TestCase):
         c.put(pl.TRYING, b"x")
         self.assertIn("is checking the last change", self.plugins(FakePsp(c)))
 
+    def test_psp_go_storage(self):
+        """a plugin that runs from ef0: (PSP Go): the list, the way back and a new plugin are all on ef0:"""
+        self.addCleanup(pl.use_root, "ms0:")
+        text = TEXT.replace(b"ms0:", b"ef0:")
+        c = Card({"ef0:/SEPLUGINS/PLUGINS.TXT": text, "ef0:/SEPLUGINS/pspdb/pspdb.prx": PRX,
+                  "ef0:/SEPLUGINS/clock.prx": PRX})
+        p = FakePsp(c)
+        p.drive, p.info_more = None, "root=ef0:\n"
+        self.assertIn("  on  vsh       ef0:/SEPLUGINS/pspdb/pspdb.prx", self.plugins(p))
+        self.plugins(p, "on", "cheat")
+        self.assertEqual(c.get("ef0:/SEPLUGINS/PLUGINS.TXT"), text.replace(b"off", b"on"))
+        self.assertEqual(c.get("ef0:/SEPLUGINS/PLUGINS.TXT.pspdb-armed"), text)
+        self.plugins(p, "install", self.prx, "game")
+        self.assertEqual(c.get("ef0:/SEPLUGINS/clock2/clock2.prx"), PRX)
+        self.assertIn(b"game, ef0:/SEPLUGINS/clock2/clock2.prx, on", c.get("ef0:/SEPLUGINS/PLUGINS.TXT"))
+        self.assertFalse([k for k in c.items if k.lower().startswith("ms0:/")])
+
     def test_on_off(self):
         c = card()
         out = self.plugins(FakePsp(c), "on", "cheat")

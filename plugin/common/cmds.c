@@ -354,12 +354,15 @@ static int cmd_run(const rc_req *q)
     return send_resp(r, 0);
 }
 
-/* INFO: key=value lines (battery, clocks, firmware, ARK, Memory Stick, memory) */
+#include "rc_model.h"
+
+/* INFO: key=value lines (battery, clocks, firmware, ARK, Memory Stick, memory, which PSP) */
 static int cmd_info(void)
 {
     int v[RC_INFO_COUNT];
-    char t[768];
+    char t[896];
     memset(v, 0, sizeof(v));
+    v[RC_INFO_MODEL] = v[RC_INFO_MAC_HI] = -1;      /* a kernel module older than 2.15 leaves them */
     rcInfo(v, RC_INFO_COUNT);
     /* Memory Stick space: devctl 0x02425818 fills cluster counts */
     struct { u32 max_clusters, free_clusters, max_sectors, sector_size, sectors_per_cluster; } ms;
@@ -370,6 +373,24 @@ static int cmd_info(void)
         unsigned int cl_kb = ms.sector_size * ms.sectors_per_cluster / 1024;
         ms_free_mb = ms.free_clusters / 1024 * cl_kb + (ms.free_clusters % 1024) * cl_kb / 1024;
         ms_total_mb = ms.max_clusters / 1024 * cl_kb + (ms.max_clusters % 1024) * cl_kb / 1024;
+    }
+    /* the PSP Go's own memory, where there is one */
+    unsigned int ef_free_mb = 0, ef_total_mb = 0;
+    memset(&ms, 0, sizeof(ms));
+    int ef = sceIoDevctl("ef0:", 0x02425818, &pms, sizeof(pms), NULL, 0) >= 0;
+    if (ef) {
+        unsigned int cl_kb = ms.sector_size * ms.sectors_per_cluster / 1024;
+        ef_free_mb = ms.free_clusters / 1024 * cl_kb + (ms.free_clusters % 1024) * cl_kb / 1024;
+        ef_total_mb = ms.max_clusters / 1024 * cl_kb + (ms.max_clusters % 1024) * cl_kb / 1024;
+    }
+    char id[13] = "";
+    if (v[RC_INFO_MAC_HI] >= 0) {
+        unsigned char mac[6];
+        int i;
+        for (i = 0; i < 4; i++) mac[i] = (unsigned char)((unsigned int)v[RC_INFO_MAC_LO] >> (8 * i));
+        mac[4] = (unsigned char)v[RC_INFO_MAC_HI];
+        mac[5] = (unsigned char)(v[RC_INFO_MAC_HI] >> 8);
+        rc_psp_id(mac, id);
     }
     int n = cmd_fmt(t, sizeof(t),
         "version=%s\nlink=%s\nmode=%s\ngame=%s\nip=%s\nnet=%s\n"
@@ -383,6 +404,12 @@ static int cmd_info(void)
         v[RC_INFO_FW], v[RC_INFO_HEN], v[RC_INFO_HEN_MINOR], v[RC_INFO_APITYPE],
         ms_free_mb, ms_total_mb, cmd_free_kb(), v[RC_INFO_KFREE_KB],
         rc_usb_state_name(rcStatus() >> RC_STATUS_USB_SHIFT & 15));
+    if (n > (int)sizeof(t) - 1) n = sizeof(t) - 1;
+    /* which PSP, and the drive the plugin and its PLUGINS.TXT are on */
+    n += cmd_fmt(t + n, sizeof(t) - n, "model=%s\nmodel_code=%d\nid=%s\nroot=%s\n",
+                 rc_model_name(v[RC_INFO_MODEL]), v[RC_INFO_MODEL], id, rc_root(g_dir));
+    if (n > (int)sizeof(t) - 1) n = sizeof(t) - 1;
+    if (ef) n += cmd_fmt(t + n, sizeof(t) - n, "ef_free_mb=%u\nef_total_mb=%u\n", ef_free_mb, ef_total_mb);
     if (n > (int)sizeof(t) - 1) n = sizeof(t) - 1;
     int r = send_resp(0, n);
     return r == 0 ? tx_send(t, n) : r;

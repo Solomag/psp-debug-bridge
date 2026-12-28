@@ -99,8 +99,13 @@ class FakePsp(pspdb.Psp):
         self.log = []
         self.busy = None                # called with (cmd, path): True = refuse it as busy
         self.list_fails = None          # an error code: the card stops answering in the middle of a folder
+        self.drive = "ms0:"             # what root() says without a request; None: ask INFO (self.info_more)
+        self.info_more = ""             # more lines of the INFO answer
         self.modlog_lines = None            # the MODLOG lines; None: a plugin without the command
         self.before = None              # called with (cmd, path) ahead of each request
+
+    def root(self):
+        return self.drive or super().root()
 
     def connect(self):
         if self.down:
@@ -147,7 +152,7 @@ class FakePsp(pspdb.Psp):
         if cmd == pspdb.CMD_MODLOG and self.modlog_lines is not None:
             return 0, self.modlog_lines.encode(), True
         if cmd == pspdb.CMD_INFO:
-            return 0, f"mode={self.mode}\n".encode(), False
+            return 0, f"mode={self.mode}\n{self.info_more}".encode(), False
         if cmd == pspdb.CMD_LIST:
             k = card.key(path)
             if k is None or card.items[k] is not None:

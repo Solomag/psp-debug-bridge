@@ -279,6 +279,7 @@ Please open an issue with the output of `pspdb info`, the PSP model, the firmwar
 - A large file sent over Wi-Fi while a game runs is slow: the game leaves little network memory.
 - ARK does not open its VSH menu with SELECT alone while the PSP keeps Wi-Fi through DHCP; that is ARK's own check. Press **L+R+SELECT**, or set a static IP in the PSP's Wi-Fi profile.
 - Only tested on a PSP-3000 with ARK-5. PS Vita (Adrenaline) and PSP Go are untested.
+- **PSP Go and other models (written, not tested on a device).** `pspdb info` names the model (`model=`), a short ID of this PSP made from its Wi-Fi address (`id=`, the address itself is not shown) and the drive the plugin runs from (`root=`, with `ef_free_mb`/`ef_total_mb` on a PSP Go). On a PSP Go that keeps its plugins in the built-in storage, start the setup program from there (`ef0:/PSP/GAME/pspdb_setup/`): it writes the plugin and its `PLUGINS.TXT` lines to `ef0:`. The plugin then keeps its own files and the boot check of `PLUGINS.TXT` on `ef0:`, and `pspdb plugins`, `saves`, `settings`, `log`, `crash` and `battery` work on `ef0:` too. `pspdb usb storage` still offers the Memory Stick (M2) only. All of this was checked by tests on the PC; nobody has run it on a PSP Go yet.
 
 ## Memory inspection
 

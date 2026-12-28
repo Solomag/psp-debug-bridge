@@ -160,7 +160,7 @@ USB_ERRORS = {-1: "bad mode", -2: "storage mode works in the XMB only (quit the 
               -5: "the XMB's USB Connection or the Camera app has the port: leave it on the PSP first",
               -6: "PSPLink has the USB port (pspdb uses its connection)"}
 ERR_BUSY, ERR_STORAGE, ERR_PROTECTED, ERR_AUTH = -20, -21, -22, -23
-PC_VERSION = "2.14.0"     # the plugin version this tool was released with (tools/package.sh checks it)
+PC_VERSION = "2.15.0"     # the plugin version this tool was released with (tools/package.sh checks it)
 USB_VID, USB_PID = 0x054C, 0x01CE
 USB_EP_IN, USB_EP_OUT, USB_PACKET = 0x81, 0x02, 64
 USB_REQ_RESET, USB_RESET_ACK = 1, -30
@@ -736,6 +736,7 @@ class UsbLink:
 class Psp:
     db: str | None = None          # cheat --db
     def __init__(self, ip: str | None, link: str = "auto"):
+        self._root: str | None = None
         self.explicit = ip or os.environ.get("PSP_IP")
         self.ip = self.explicit or load_state().get("ip")
         self.want = "wifi" if ip and link == "auto" else link   # --ip alone means Wi-Fi
@@ -1283,6 +1284,19 @@ class Psp:
             k, _, v = line.partition("=")
             out[k] = v
         return out
+
+    def root(self) -> str:
+        """The drive the plugin runs from: "ms0:" (Memory Stick) or "ef0:" (the storage of a PSP Go).
+        PLUGINS.TXT, the plugin's own files, the saves and ARK's settings are on it. A plugin older
+        than 2.15 does not say: ms0:."""
+        if self._root is None:
+            r = self.info().get("root", "ms0:")
+            self._root = r if r in ("ms0:", "ef0:") else "ms0:"
+        return self._root
+
+    def at(self, path: str) -> str:
+        """an "ms0:/..." path of this program moved to the plugin's drive"""
+        return self.root() + path[4:] if path.startswith("ms0:") else path
 
     def reboot(self, mode: str) -> None:
         st, _ = self.request(CMD_REBOOT, REBOOT_MODES[mode])
@@ -2509,10 +2523,10 @@ def command(p: "Psp", cmd: str, args: list[str], ms: int) -> int:
             print(f"{k}={v}")
     elif cmd == "battery":
         last = int(args[0]) if args else 15
-        if not any(name == "battery.csv" for _, _, name in p.list_dir(BATTERY_CSV.rsplit("/", 1)[0])):
+        if not any(name == "battery.csv" for _, _, name in p.list_dir(p.at(BATTERY_CSV).rsplit("/", 1)[0])):
             raise PspError("no battery log on the PSP yet (battery_log=0 in pspdb.ini, "
                            "or the plugin has not run a minute since the update)")
-        data = p.get_file(BATTERY_CSV)
+        data = p.get_file(p.at(BATTERY_CSV))
         local = Path(__file__).resolve().parent.parent / "battery" / "battery.csv"
         local.parent.mkdir(exist_ok=True)
         local.write_bytes(data)
@@ -2536,23 +2550,23 @@ def command(p: "Psp", cmd: str, args: list[str], ms: int) -> int:
     elif cmd == "saves":
         files_cmd(p, "pspsaves", args)
     elif cmd == "settings":
-        ark_cmd(p, SETTINGS_TXT, args)
+        ark_cmd(p, p.at(SETTINGS_TXT), args)
     elif cmd == "log":
         n = int(args[0]) if args else 40
-        text = p.get_file(PLUGIN_LOG).decode("utf-8", "replace")
+        text = p.get_file(p.at(PLUGIN_LOG)).decode("utf-8", "replace")
         print("\n".join(text.splitlines()[-n:]))
     elif cmd == "crash":
         what = args[0] if args else "last"
         if len(args) > 1 or what not in ("last", "all", "clear"):
             raise PspError("usage: pspdb crash [all|clear]")
-        folder, _, name = CRASH_LOG.rpartition("/")
+        folder, _, name = p.at(CRASH_LOG).rpartition("/")
         if not any(n.lower() == name for _d, _s, n in p.list_dir(folder)):
             print("no crashes logged (crash.log is not there)")
         elif what == "clear":
-            p.delete(CRASH_LOG)
+            p.delete(p.at(CRASH_LOG))
             print("ok, crash.log deleted")
         else:
-            text = p.get_file(CRASH_LOG).decode("utf-8", "replace").strip()
+            text = p.get_file(p.at(CRASH_LOG)).decode("utf-8", "replace").strip()
             if what == "last" and "=== crash" in text:
                 text = "=== crash" + text.rsplit("=== crash", 1)[1]
             print(text)
@@ -2845,7 +2859,7 @@ def main(argv: list[str]) -> int:
         try:
             if len(o.args) == 1:
                 psp = Psp(o.ip, o.link)
-                text = psp.get_file(CRASH_LOG).decode("utf-8", "replace")
+                text = psp.get_file(psp.at(CRASH_LOG)).decode("utf-8", "replace")
             elif o.args[1] == "-":
                 text = sys.stdin.read()
             else:

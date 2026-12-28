@@ -22,6 +22,14 @@ class CliTest(unittest.TestCase):
             pspdb.command(p, cmd, list(args), 300)
         return out.getvalue()
 
+    def test_root_follows_the_plugin(self):
+        for more, want in (("", "ms0:"), ("root=ef0:\n", "ef0:"), ("root=ms0:\n", "ms0:"), ("root=flash0:\n", "ms0:")):
+            p = FakePsp(Card({f"{want}/SEPLUGINS/pspdb/pspdb.log": b"[k] the log\n"}))
+            p.drive, p.info_more = None, more
+            self.assertEqual((p.root(), p.at("ms0:/A/b"), p.at("flash0:/x")), (want, want + "/A/b", "flash0:/x"))
+            self.assertIn("the log", self.run_cmd(p, "log"))
+            self.assertEqual([cmd for cmd, _ in p.log].count(pspdb.CMD_INFO), 1)     # asked once
+
     def test_exit_that_never_reached_the_psp_fails(self):
         p = FakePsp(Card())
         p.down = True

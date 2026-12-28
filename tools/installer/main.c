@@ -2,6 +2,7 @@
  * PSP Debug Bridge setup: one EBOOT that carries the plugin. X writes the plugin files to
  * ms0:/SEPLUGINS/pspdb/ (the settings file only if there is none) and switches the plugin on in
  * ms0:/SEPLUGINS/PLUGINS.TXT (the three lines for vsh, umd and homebrew); triangle switches it off.
+ * Started from the built-in storage of a PSP Go (ef0:), it uses ef0: for all of that instead.
  * X: install / switch on   TRIANGLE: switch off   O: quit.
  * The first change keeps a copy as PLUGINS.TXT.pspdb-backup. Restart the PSP afterwards.
  */
@@ -20,9 +21,24 @@ PSP_MAIN_THREAD_ATTR(PSP_THREAD_ATTR_USER);
 extern const unsigned char pl_prx[], pl_net[], pl_ini[];
 extern const unsigned int pl_prx_len, pl_net_len, pl_ini_len;
 
-#define DIR     "ms0:/SEPLUGINS/pspdb"
-#define PLUGINS "ms0:/SEPLUGINS/PLUGINS.TXT"
-#define BACKUP  "ms0:/SEPLUGINS/PLUGINS.TXT.pspdb-backup"
+/* the drive this program was started from: ms0: (Memory Stick) or ef0: (the built-in storage of
+ * a PSP Go); the plugin and PLUGINS.TXT go to the same drive */
+static char g_drv[8] = "ms0:";
+static const char *at(const char *tail)
+{
+    static char b[4][72];
+    static int i;
+    char *p = b[i++ & 3];
+    snprintf(p, 72, "%s%s", g_drv, tail);
+    return p;
+}
+#define SEP     at("/SEPLUGINS")
+#define DIR     at("/SEPLUGINS/pspdb")
+#define F_PRX   at("/SEPLUGINS/pspdb/pspdb.prx")
+#define F_NET   at("/SEPLUGINS/pspdb/pspdb_net.prx")
+#define F_INI   at("/SEPLUGINS/pspdb/pspdb.ini")
+#define PLUGINS at("/SEPLUGINS/PLUGINS.TXT")
+#define BACKUP  at("/SEPLUGINS/PLUGINS.TXT.pspdb-backup")
 #define MAXF    16384
 
 static char g_in[MAXF], g_out[MAXF + 512];
@@ -96,12 +112,12 @@ static int put_file(const char *path, const unsigned char *d, unsigned n)
 /* the plugin files from this program onto the card; the settings file only when there is none */
 static int install_files(void)
 {
-    sceIoMkdir("ms0:/SEPLUGINS", 0777);
+    sceIoMkdir(SEP, 0777);
     sceIoMkdir(DIR, 0777);
-    if (put_file(DIR "/pspdb.prx", pl_prx, pl_prx_len) < 0) return -1;
-    if (put_file(DIR "/pspdb_net.prx", pl_net, pl_net_len) < 0) return -1;
-    if (!exists(DIR "/pspdb.ini") && put_file(DIR "/pspdb.ini", pl_ini, pl_ini_len) < 0) return -1;
-    pspDebugScreenPrintf("Plugin files written to ms0:/SEPLUGINS/pspdb/\n");
+    if (put_file(F_PRX, pl_prx, pl_prx_len) < 0) return -1;
+    if (put_file(F_NET, pl_net, pl_net_len) < 0) return -1;
+    if (!exists(F_INI) && put_file(F_INI, pl_ini, pl_ini_len) < 0) return -1;
+    pspDebugScreenPrintf("Plugin files written to %s/\n", DIR);
     return 0;
 }
 
@@ -145,6 +161,7 @@ static int do_edit(int mode)
     else
         pspDebugScreenPrintf("Done: %d line(s) switched off", r.turned_off);
     if (r.old_off) pspDebugScreenPrintf(", %d old RemoteControl line(s) switched off", r.old_off);
+    if (r.other_off) pspDebugScreenPrintf(", %d pspdb line(s) of the other drive switched off", r.other_off);
     pspDebugScreenPrintf(made ? ".\nA copy of the old file: PLUGINS.TXT.pspdb-backup\n"
                               : ".\nThe backup copy from the first change (PLUGINS.TXT.pspdb-backup) stays as it was.\n");
     pspDebugScreenPrintf("\nRestart the PSP now (power off and on) to %s.\n",
@@ -152,8 +169,10 @@ static int do_edit(int mode)
     return 1;
 }
 
-int main(void)
+int main(int argc, char **argv)
 {
+    if (argc > 0 && argv && argv[0] && !strncmp(argv[0], "ef0:", 4)) strcpy(g_drv, "ef0:");
+    pe_set_drive(g_drv);
     /* own display setup: pspDebugScreenInit() passes the uncached VRAM address 0x44000000 to
      * sceDisplaySetFrameBuf, which leaves the screen black on a PSP-3000 with ARK 6.61; the plain
      * address 0x04000000 works (and lets the debug link's screenshot see the frame) */
@@ -167,10 +186,11 @@ int main(void)
     sceCtrlSetSamplingMode(PSP_CTRL_MODE_ANALOG);
 
     for (;;) {
-        int f1 = same_file(DIR "/pspdb.prx", pl_prx, pl_prx_len), f2 = same_file(DIR "/pspdb_net.prx", pl_net, pl_net_len);
-        status(f1 == 1 && f2 == 1 ? "Plugin files on the card: up to date."
-               : f1 < 0 || f2 < 0 ? "Plugin files on the card: missing (X puts them there)."
-                                   : "Plugin files on the card: another version (X replaces them).");
+        int f1 = same_file(F_PRX, pl_prx, pl_prx_len), f2 = same_file(F_NET, pl_net, pl_net_len);
+        status(f1 == 1 && f2 == 1 ? "Plugin files: up to date."
+               : f1 < 0 || f2 < 0 ? "Plugin files: missing (X puts them there)."
+                                   : "Plugin files: another version (X replaces them).");
+        pspDebugScreenPrintf("Drive: %s (the one this program was started from)\n", g_drv);
         int n = read_all(PLUGINS);
         pe_report r;
         if (n >= 0 && pe_edit(g_in, n, g_out, sizeof(g_out), PE_DISABLE, &r) >= 0)

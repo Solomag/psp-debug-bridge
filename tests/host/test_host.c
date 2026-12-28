@@ -124,6 +124,7 @@ unsigned int sctrlHENFindFunction(const char *m, const char *l, unsigned int nid
 #define sctrlHENFindFunction(m, l, n) \
     ((n) == 0x04B7766E ? (uintptr_t)power_reg : (n) == 0xDFA8BAF8 ? (uintptr_t)power_unreg : \
      sctrlHENFindFunction(m, l, n) ? (uintptr_t)set_handler : 0)
+char g_dir[64] = "ms0:/SEPLUGINS/pspdb/";
 #include "../../plugin/kernel/guard.c"
 static int marker_is_armed(void) { return is(ARMED, "OLD") && is(TRYING, 0); }
 
@@ -303,6 +304,34 @@ int main(void)
     int i, n, total, none = 0;
     profiles();
     auth();
+    list_names();
+
+    /* which PSP, and which drive: the names are fixed, the id does not show the address */
+    {
+        static const unsigned char a[6] = { 0x00, 0x1D, 0xD9, 1, 2, 3 }, b[6] = { 0x00, 0x1D, 0xD9, 1, 2, 4 };
+        char ia[13], ib[13];
+        rc_psp_id(a, ia); rc_psp_id(b, ib);
+        CHECK(strlen(ia) == 12 && strlen(ib) == 12 && strcmp(ia, ib) && strspn(ia, "0123456789abcdef") == 12);
+        CHECK(!strstr(ia, "001dd9") && !strstr(ia, "010203"));
+        CHECK(!strcmp(rc_model_name(2), "PSP-3000") && !strcmp(rc_model_name(8), "PSP-3000"));
+        CHECK(!strcmp(rc_model_name(4), "PSP Go") && !strcmp(rc_model_name(10), "PSP-E1000"));
+        CHECK(!strcmp(rc_model_name(5), "unknown") && !strcmp(rc_model_name(-1), "unknown"));
+        CHECK(!strcmp(rc_root("ef0:/SEPLUGINS/pspdb/"), "ef0:") && !strcmp(rc_root("EF0:/x"), "ef0:"));
+        CHECK(!strcmp(rc_root("ms0:/SEPLUGINS/pspdb/"), "ms0:") && !strcmp(rc_root("host0:/x"), "ms0:"));
+        CHECK(!strcmp(rc_root(""), "ms0:") && !strcmp(rc_root("ef"), "ms0:") && !strcmp(rc_root(0), "ms0:"));
+    }
+
+    /* a PSP Go with the plugin in its own memory: the list of that drive is the one watched */
+    strcpy(g_dir, "ef0:/SEPLUGINS/pspdb/");
+    list_names();
+    CHECK(!strcmp(LIST, "ef0:/SEPLUGINS/PLUGINS.TXT") && !strcmp(TRYING, "ef0:/SEPLUGINS/PLUGINS.TXT.pspdb-trying"));
+    start("NEW hangs");
+    put("ms0:/SEPLUGINS/PLUGINS.TXT", "CARD");
+    CHECK(boot() == 0 && is(TRYING, "OLD"));
+    CHECK(boot() == 1 && held && is(LIST, "OLD") && is("ms0:/SEPLUGINS/PLUGINS.TXT", "CARD"));
+    strcpy(g_dir, "ms0:/SEPLUGINS/pspdb/");
+    list_names();
+    CHECK(!strcmp(LIST, "ms0:/SEPLUGINS/PLUGINS.TXT"));
 
     /* a good list: kept after the first boot */
     cut_at = 0;

@@ -29,11 +29,23 @@
 #include "rc_lib.h"
 #include "kpriv.h"
 
-#define LIST    "ms0:/SEPLUGINS/PLUGINS.TXT"
-#define ARMED   LIST ".pspdb-armed"
-#define TRYING  LIST ".pspdb-trying"
-#define FAILED  LIST ".pspdb-failed"     /* the list that did not boot, for the PC to report */
-#define NEWLIST LIST ".pspdb-new"
+#include "rc_model.h"
+
+/* the list on the drive the plugin was started from: ef0: on a PSP Go that keeps it there */
+#define LIST_NAME "ms0:/SEPLUGINS/PLUGINS.TXT"
+static char LIST[sizeof(LIST_NAME)] = LIST_NAME;
+static char ARMED[sizeof(LIST_NAME) + 16], TRYING[sizeof(LIST_NAME) + 16];
+static char FAILED[sizeof(LIST_NAME) + 16];     /* the list that did not boot, for the PC to report */
+static char NEWLIST[sizeof(LIST_NAME) + 16];
+
+static void list_names(void)
+{
+    memcpy(LIST, rc_root(g_dir), 4);
+    strcpy(ARMED, LIST);   strcat(ARMED, ".pspdb-armed");
+    strcpy(TRYING, LIST);  strcat(TRYING, ".pspdb-trying");
+    strcpy(FAILED, LIST);  strcat(FAILED, ".pspdb-failed");
+    strcpy(NEWLIST, LIST); strcat(NEWLIST, ".pspdb-new");
+}
 
 #define NO_FILE ((int)0x80010002)
 #define SETTLE_LOOKS 15                   /* seconds from the XMB's module until its frames count */
@@ -167,6 +179,7 @@ static int no_plugins(const char *path, int modid)
 void guard_boot(void)
 {
     int r;
+    list_names();
     if (sceKernelInitApitype() < 0x200) {
         if (exists(TRYING)) {
             sceIoRemove(ARMED);

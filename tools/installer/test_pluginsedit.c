@@ -52,6 +52,17 @@ int main(void)
           "vsh, " P ", on\r\numd, " P ", on\r\nhomebrew, " P ", on\r\n", 3, 2);
     char small[10];
     if (pe_edit("", 0, small, sizeof(small), PE_INSTALL, NULL) != -1) { fails++; printf("FAIL small buffer\n"); }
+#define E "ef0:/SEPLUGINS/pspdb/pspdb.prx"
+    pe_set_drive("ef0:");   /* started from the storage of a PSP Go */
+    check("go-empty", "", PE_INSTALL, "vsh, " E ", on\r\numd, " E ", on\r\nhomebrew, " E ", on\r\n", 3, 3);
+    check("go-disable", "vsh, " E ", on\r\numd, " E ", on\r\n", PE_DISABLE, "vsh, " E ", off\r\numd, " E ", off\r\n", 2, 0);
+    check("go-card-line", "vsh, " P ", on\r\ngame, " P ", off\r\n", PE_INSTALL,
+          "vsh, " P ", off\r\ngame, " P ", off\r\nvsh, " E ", on\r\numd, " E ", on\r\nhomebrew, " E ", on\r\n", 3, 3);
+    check("go-card-line-off", "vsh, " P ", on\r\nvsh, " E ", on\r\n", PE_DISABLE, "vsh, " P ", off\r\nvsh, " E ", off\r\n", 2, 0);
+    pe_set_drive("flash0:");   /* anything else is ignored */
+    check("go-kept", "", PE_INSTALL, "vsh, " E ", on\r\numd, " E ", on\r\nhomebrew, " E ", on\r\n", 3, 3);
+    pe_set_drive("ms0:");
+    check("card-again", "", PE_INSTALL, "vsh, " P ", on\r\numd, " P ", on\r\nhomebrew, " P ", on\r\n", 3, 3);
     printf(fails ? "%d FAILED\n" : "all ok\n", fails);
     return fails != 0;
 }

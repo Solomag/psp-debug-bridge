@@ -2,6 +2,15 @@
 
 Full release notes are on the [Releases](../../releases) page. Updating: copy `SEPLUGINS/pspdb/` over the old one (keep your own `pspdb.ini`) and reboot the PSP; take `pc/` from the same release.
 
+## 2.15.0
+PSP Go and other models, by code and tests: nobody has run this on anything but a PSP-3000 yet. Update both the plugin and `pc/`.
+- `pspdb info` has four new lines: `model=` (PSP-1000, PSP-2000, PSP-3000, PSP Go, PSP-E1000) with `model_code=`, `id=` (12 hex digits that stay the same for one PSP; made from its Wi-Fi address, which itself is not shown) and `root=` (the drive the plugin runs from: `ms0:` or `ef0:`). On a PSP Go also `ef_free_mb` and `ef_total_mb`.
+- A plugin started from `ef0:` (the built-in storage of a PSP Go) checks the `PLUGINS.TXT` of `ef0:` at boot, not the one on the Memory Stick.
+- The setup program installs to the drive it was started from: from `ef0:/PSP/GAME/pspdb_setup/` it writes the plugin to `ef0:/SEPLUGINS/pspdb/` and its lines to `ef0:/SEPLUGINS/PLUGINS.TXT`.
+- The PC tool follows `root=`: `plugins`, `saves`, `settings`, `log`, `crash`, `battery`, `symbolize` and the crash check of `pspdb test` use `ef0:` when the plugin runs from there. With an older plugin, and on every PSP with a Memory Stick, nothing changes.
+- The setup program started from `ef0:` switches off pspdb lines that point at the other drive, so the plugin is never loaded twice.
+- Not done: `pspdb usb storage` offers the Memory Stick only.
+
 ## 2.14.0
 - `pspdb modlog [TEXT]`: the journal of started modules. `pspdb ps` shows what is loaded now; this lists every module started since pspdb itself, in the order they were started, with the time of each (seconds since the PSP's kernel started), its address, size and version, and marks the ones unloaded since. It answers "what did the game load, and when" without a trace running. The plugin keeps the last 96 in 5 KB of its own memory, always; `modlog save FILE.json` writes the same as JSON. A module that failed to load is not in it. Update both the plugin and `pc/`.
 

@@ -1,7 +1,13 @@
 #include <string.h>
 #include "pluginsedit.h"
 
-#define PSPDB_PATH "ms0:/SEPLUGINS/pspdb/pspdb.prx"
+static char g_line[48] = ", ms0:/SEPLUGINS/pspdb/pspdb.prx, on";
+
+void pe_set_drive(const char *drv)
+{
+    if (strcmp(drv, "ms0:") && strcmp(drv, "ef0:")) return;
+    memcpy(g_line + 2, drv, 4);
+}
 
 static int lower(int c) { return c >= 'A' && c <= 'Z' ? c + 32 : c; }
 
@@ -89,6 +95,10 @@ int pe_edit(const char *in, int inlen, char *out, int outmax, int mode, pe_repor
             && split3(l, ln, &g, &gn, &pa, &pn, &s, &sn)) {
             int ours = ends_with_ci(pa, pn, "pspdb/pspdb.prx");
             int old = ends_with_ci(pa, pn, "remotecontrol/remotectrl.prx");
+            /* pspdb on the other drive (a list copied from a card to a PSP Go, or back): the files
+             * are written to this drive, and two copies must never both load */
+            int other = ours && pn > 4 && pa[3] == ':' && (lower(pa[0]) != g_line[2] || lower(pa[1]) != g_line[3]);
+            if (other && mode == PE_INSTALL) ours = 0;
             int tn = 0;   /* the state word itself; a comment after it ("on ; note") stays */
             while (tn < sn && s[tn] != ' ' && s[tn] != '\t' && s[tn] != '#' && s[tn] != ';') tn++;
             int on = is_on(s, tn);
@@ -110,12 +120,12 @@ int pe_edit(const char *in, int inlen, char *out, int outmax, int mode, pe_repor
                 }
                 if (on) { r.enabled++; if (mode == PE_INSTALL) covered |= games(g, gn); }
                 else if (mode == PE_DISABLE) { /* nothing */ }
-            } else if (old && mode == PE_INSTALL && on) {
+            } else if ((old || other) && mode == PE_INSTALL && on) {
                 int sfx = (int)(s - l);
                 put(&k, l, sfx);
                 put(&k, "off", 3);
                 put(&k, s + tn, ln - (int)(s - l) - tn);
-                r.old_off++;
+                if (old) r.old_off++; else r.other_off++;
                 handled = 1;
             } else if (old && on) {
                 r.old_on++;
@@ -137,7 +147,7 @@ int pe_edit(const char *in, int inlen, char *out, int outmax, int mode, pe_repor
             if (inlen > 0 && !last_nl) put(&k, eol, eoln);
             last_nl = 1;
             put(&k, need[i].g, (int)strlen(need[i].g));
-            put(&k, ", " PSPDB_PATH ", on", (int)strlen(", " PSPDB_PATH ", on"));
+            put(&k, g_line, (int)strlen(g_line));
             put(&k, eol, eoln);
             r.added++; r.found++; r.enabled++;
         }

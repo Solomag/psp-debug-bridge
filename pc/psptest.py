@@ -234,8 +234,8 @@ class Test:
 
     def read_crashes(self) -> list[str]:
         self.log_text = ""
-        if any(n.lower() == CRASH_NAME for _d, _s, n in self.psp.list_dir(CRASH_DIR)):
-            data = self.psp.get_file(f"{CRASH_DIR}/{CRASH_NAME}")
+        if any(n.lower() == CRASH_NAME for _d, _s, n in self.psp.list_dir(self.psp.at(CRASH_DIR))):
+            data = self.psp.get_file(f"{self.psp.at(CRASH_DIR)}/{CRASH_NAME}")
             self.log_text = data.decode("utf-8", "replace").replace("\r", "")
         return ["=== crash" + part.rstrip() for part in self.log_text.split("=== crash")[1:]]
 

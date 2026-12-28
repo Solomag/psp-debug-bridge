@@ -55,6 +55,18 @@ class SavesTest(unittest.TestCase):
             pspdb.files_cmd(p, "pspsaves", list(args))
         return out.getvalue()
 
+    def test_psp_go_storage(self):
+        """a plugin that runs from ef0: (PSP Go): the saves are read from and put back to ef0:"""
+        c = Card({f"ef0:/PSP/SAVEDATA/{NAME}/{k}": v for k, v in V1.items()})
+        p = FakePsp(c)
+        p.drive, p.info_more = None, "root=ef0:\n"
+        self.assertIn(NAME, self.saves(p))
+        self.assertIn("1 ", self.saves(p, "backup", NAME))
+        c.put(f"ef0:/PSP/SAVEDATA/{NAME}/DATA.BIN", b"changed")
+        self.saves(p, "restore", NAME, "1")
+        self.assertEqual(c.get(f"ef0:/PSP/SAVEDATA/{NAME}/DATA.BIN"), V1["DATA.BIN"])
+        self.assertFalse([k for k in c.items if k.lower().startswith("ms0:/")])
+
     def test_folder_read_fails_halfway(self):
         """the card stops in the middle of a folder: an error at once, the link still usable, no backup of half"""
         p = FakePsp(card())

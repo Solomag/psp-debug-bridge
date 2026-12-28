@@ -36,6 +36,11 @@ USAGE = """usage: pspdb saves                             the saves on the PSP
 VERSION: a number from history, `last`, or its date"""
 
 
+def savedata(p) -> str:
+    """the saves are on the drive the plugin runs from: ef0: on a PSP Go started from its storage"""
+    return p.at(SAVEDATA)
+
+
 def store_folder() -> Path:
     return Path(os.environ.get("PSPDB_SAVES") or Path(__file__).resolve().parent.parent / "saves")
 
@@ -143,7 +148,7 @@ def finish(part: Path, final: Path) -> None:
 def backup(p, store: Path, save: str, why: str = "", folder: str = "") -> tuple[Version, bool, int]:
     """(the version that holds the save as it is now, made just now?, bytes copied from the PSP)
     folder: where it is, when not under its own name"""
-    remote = f"{SAVEDATA}/{folder or save}"
+    remote = f"{savedata(p)}/{folder or save}"
     files, dirs = snapshot(p, remote)
     have = versions(store, save)
     if have and have[-1].files == files and have[-1].dirs == dirs and have[-1].whole():
@@ -200,7 +205,7 @@ def is_ark(save: str) -> bool:
 def delete_ours(p, folder: str) -> None:
     """a folder of a restore, with everything in it"""
     assert folder.startswith((NEW, OLD))
-    remote = f"{SAVEDATA}/{folder}"
+    remote = f"{savedata(p)}/{folder}"
     files, dirs = tree(p, remote)
     for rel in [*files, *reversed(dirs)]:
         p.delete(f"{remote}/{rel}")
@@ -210,9 +215,9 @@ def delete_ours(p, folder: str) -> None:
 def drop_old(p, save: str) -> None:
     """the save from before a restore: first it gets the name of what can go, so that a deletion cut
     short does not leave half a save under the name of a whole one"""
-    if pspfiles.find(pspfiles.listing(p, SAVEDATA), NEW + save):
+    if pspfiles.find(pspfiles.listing(p, savedata(p)), NEW + save):
         delete_ours(p, NEW + save)
-    pspfiles.rename(p, f"{SAVEDATA}/{OLD}{save}", f"{SAVEDATA}/{NEW}{save}")
+    pspfiles.rename(p, f"{savedata(p)}/{OLD}{save}", f"{savedata(p)}/{NEW}{save}")
     delete_ours(p, NEW + save)
 
 
@@ -225,7 +230,7 @@ def in_xmb(p) -> None:
 
 def repair(p, store: Path) -> int:
     """leftovers of interrupted restores: the old save gets its name back, or goes if the new one has it"""
-    names = pspfiles.listing(p, SAVEDATA)
+    names = pspfiles.listing(p, savedata(p))
     done = 0
     for name in names:
         save = name[len(OLD):]
@@ -237,10 +242,10 @@ def repair(p, store: Path) -> int:
                 print(f"{save}: an earlier restore was cut short; cleaned up. The save from before it is version "
                       f"{v.stamp} on this PC" + (", and the one on the PSP was made after that" if other else ""))
             else:
-                pspfiles.rename(p, f"{SAVEDATA}/{name}", f"{SAVEDATA}/{save}")
+                pspfiles.rename(p, f"{savedata(p)}/{name}", f"{savedata(p)}/{save}")
                 print(f"{save}: an earlier restore was cut short; the save from before it is back")
             done += 1
-    for name in pspfiles.listing(p, SAVEDATA):
+    for name in pspfiles.listing(p, savedata(p)):
         if name.startswith(NEW):
             delete_ours(p, name)
             print(f"{name[len(NEW):]}: an unfinished restore removed")
@@ -257,7 +262,7 @@ def restore(p, store: Path, save: str, ref: str, ark: bool) -> None:
     data = {rel: v.read(rel) for rel in v.files}        # all of it, checked, before anything is touched
     in_xmb(p)
     repair(p, store)
-    names = pspfiles.listing(p, SAVEDATA)
+    names = pspfiles.listing(p, savedata(p))
     now = pspfiles.find(names, save)
     kept = None
     if now:
@@ -266,7 +271,7 @@ def restore(p, store: Path, save: str, ref: str, ark: bool) -> None:
             print(f"{save}: the PSP has exactly this version already, nothing to do")
             return
         print(f"{save}: the save as it is now is version {kept.stamp}" + (" (just copied)" if made else ""))
-    target, new, old = f"{SAVEDATA}/{now or save}", f"{SAVEDATA}/{NEW}{save}", f"{SAVEDATA}/{OLD}{save}"
+    target, new, old = f"{savedata(p)}/{now or save}", f"{savedata(p)}/{NEW}{save}", f"{savedata(p)}/{OLD}{save}"
     want = (v.files, sorted(v.dirs))
     # not `last`: that is the save from before by now
     again = f"`pspdb saves restore {save} {v.stamp}{' ark' if is_ark(save) else ''}`"
@@ -308,14 +313,14 @@ def restore(p, store: Path, save: str, ref: str, ark: bool) -> None:
 
 
 def show_list(p, store: Path) -> None:
-    names = pspfiles.listing(p, SAVEDATA)
+    names = pspfiles.listing(p, savedata(p))
     rows = []
     for name in sorted((n for n, (is_dir, _) in names.items() if is_dir), key=str.lower):
         if name.startswith((NEW, OLD)):
             continue
-        inside = pspfiles.listing(p, f"{SAVEDATA}/{name}")
+        inside = pspfiles.listing(p, f"{savedata(p)}/{name}")
         sfo = pspfiles.find(inside, "PARAM.SFO")
-        text = title(p.get_file(f"{SAVEDATA}/{name}/{sfo}")) if sfo else ""
+        text = title(p.get_file(f"{savedata(p)}/{name}/{sfo}")) if sfo else ""
         if is_ark(name):
             text = text or "ARK custom firmware: its files and settings"
         size = sum(s for _d, s in inside.values())
@@ -331,7 +336,7 @@ def show_list(p, store: Path) -> None:
 
 def backup_cmd(p, store: Path, wanted: list[str]) -> None:
     pspfiles.need_support(p)
-    names = [n for n, (is_dir, _) in pspfiles.listing(p, SAVEDATA).items() if is_dir]
+    names = [n for n, (is_dir, _) in pspfiles.listing(p, savedata(p)).items() if is_dir]
     if any(n.startswith(OLD) for n in names):
         print("note: an earlier restore was cut short, a save may be missing: run `pspdb saves repair`")
     names = sorted(n for n in names if not n.startswith((NEW, OLD)))
@@ -390,11 +395,11 @@ def diff_cmd(p, store: Path, save: str, refs: list[str]) -> None:
         b_files, b_read, b_name = b.files, b.read, b.stamp
     else:
         pspfiles.need_support(p)
-        now = pspfiles.find(pspfiles.listing(p, SAVEDATA), save)
+        now = pspfiles.find(pspfiles.listing(p, savedata(p)), save)
         if not now:
             raise Error(f"no save {save} on the PSP")
-        b_files, b_name = snapshot(p, f"{SAVEDATA}/{now}")[0], "the PSP now"
-        b_read = lambda rel: p.get_file(f"{SAVEDATA}/{now}/{rel}")
+        b_files, b_name = snapshot(p, f"{savedata(p)}/{now}")[0], "the PSP now"
+        b_read = lambda rel: p.get_file(f"{savedata(p)}/{now}/{rel}")
     print(f"{save}: {a.stamp} -> {b_name}")
     same = 0
     for rel in sorted({*a.files, *b_files}):

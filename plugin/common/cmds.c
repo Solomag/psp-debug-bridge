@@ -23,13 +23,18 @@
 #define CMD_RELEASE_GAP_MS 70
 #define CMD_PATH_MAX 200
 #ifndef CMD_IO_CHUNK
-#define CMD_IO_CHUNK 1024      /* file read / write size, on the stack */
+#define CMD_IO_CHUNK 1024      /* file read/write block, a multiple of 512 (the Memory Stick sector).
+                                  On Wi-Fi a GET sends it with its 4-byte length in one tx_send; a
+                                  bigger block made PUT (recv then write, serialized) slower, not faster */
 #endif
-#ifdef CMD_IO_STATIC           /* one serving thread: the file buffer is static, not on its stack */
+#ifdef CMD_IO_STATIC           /* one serving thread (USB): the file buffer is static, not on its stack */
 static char g_io_buf[CMD_IO_CHUNK] __attribute__((aligned(64)));
 #define CMD_IO_BUF(name) char *name = g_io_buf
-#else
-#define CMD_IO_BUF(name) char name[CMD_IO_CHUNK]
+#else                          /* Wi-Fi: the data is 64-byte aligned (fast card I/O), with 64 bytes of
+                                  headroom, so a chunk's 4-byte length sits just before the data and the
+                                  two leave in one tx_send (one burst, not a 4-byte packet of its own) */
+#define CMD_IO_BUF(name) char name##_store[64 + CMD_IO_CHUNK] __attribute__((aligned(64))); \
+                         char *name = name##_store + 64
 #endif
 #ifndef CMD_TX_FLUSH
 #define CMD_TX_FLUSH() 0
@@ -46,6 +51,19 @@ static int send_chunk(const void *data, unsigned int n)
     if (tx_send(&n, 4) < 0) return -1;
     return n ? tx_send(data, n) : 0;
 }
+
+/* a non-empty file chunk out of a CMD_IO_BUF buffer. Wi-Fi: its length and its data leave in one
+ * tx_send, one TCP segment (a separate 4-byte length would be a packet of its own under TCP_NODELAY);
+ * USB: the two-part send_chunk, as its own framing coalesces and its buffer is DMA-aligned and static */
+#ifdef CMD_IO_STATIC
+#define send_read_chunk(buf, n) send_chunk((buf), (n))
+#else
+static int send_read_chunk(char *buf, int n)
+{
+    memcpy(buf - 4, &n, 4);
+    return tx_send(buf - 4, n + 4);
+}
+#endif
 
 /* the kernel module grabs and compresses the frame; we only send it */
 static int cmd_shot(const rc_req *q)
@@ -132,7 +150,7 @@ static int cmd_getfile(const rc_req *q)
     int ok = send_resp(size, RC_LEN_CHUNKED) == 0;
     int n;
     while (ok && (n = sceIoRead(fd, buf, CMD_IO_CHUNK)) > 0)
-        ok = send_chunk(buf, n) == 0;
+        ok = send_read_chunk(buf, n) == 0;
     sceIoClose(fd);
     if (ok) ok = send_chunk(NULL, 0) == 0;
     return ok ? 0 : -1;
@@ -411,6 +429,10 @@ static int cmd_info(void)
     if (n > (int)sizeof(t) - 1) n = sizeof(t) - 1;
     if (ef) n += cmd_fmt(t + n, sizeof(t) - n, "ef_free_mb=%u\nef_total_mb=%u\n", ef_free_mb, ef_total_mb);
     if (n > (int)sizeof(t) - 1) n = sizeof(t) - 1;
+#ifdef CMD_INFO_EXTRA               /* the net module adds its pool numbers here (nothing on USB) */
+    n += CMD_INFO_EXTRA(t + n, sizeof(t) - n);
+    if (n > (int)sizeof(t) - 1) n = sizeof(t) - 1;
+#endif
     int r = send_resp(0, n);
     return r == 0 ? tx_send(t, n) : r;
 }

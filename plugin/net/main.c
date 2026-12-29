@@ -32,6 +32,7 @@ PSP_MODULE_INFO("PspdbNet", 0, 2, 0);
 static char g_dir[128] = "ms0:/SEPLUGINS/pspdb/";
 static char g_log[160];
 static int  g_in_game;
+static int  g_pool_kb;          /* the sceNet pool we actually got (open_listen sizes buffers by it) */
 static int  g_partition = PSP_MEMORY_PARTITION_USER;
 static char g_game[16] = "-";
 static char g_ip[16] = "?";
@@ -59,7 +60,7 @@ static struct {
     rc_ssids ssids;    /* try the profiles with these SSIDs (or profile names) */
     rc_allow allow;    /* the addresses that may connect; none named: any */
     char password[RC_PASSWORD_MAX + 1];    /* "" = none asked */
-} cfg = { 0, RC_TCP_PORT, 0x30, 0x30, 64, { 0 }, { { 0 }, { 0 }, 0, 0, 0 }, "" };
+} cfg = { 0, RC_TCP_PORT, 0x30, 0x30, 128, { 0 }, { { 0 }, { 0 }, 0, 0, 0 }, "" };
 
 /* ------------------------------------------------------------------ */
 
@@ -583,10 +584,18 @@ static int own_init(int start)
         log_msg("sceNetApctlInit %08X", sceNetApctlInit(0x1800, 48));
         return 0;
     }
-    int r = sceNetInit((g_in_game ? 48 : cfg.pool_kb) * 1024, cfg.net_priority, 0x1000, cfg.net_priority, 0x1000);
+    int kb = g_in_game ? 48 : cfg.pool_kb;
+    int r = sceNetInit(kb * 1024, cfg.net_priority, 0x1000, cfg.net_priority, 0x1000);
+    if (r < 0 && !g_in_game && kb > 64) {
+        /* a loaded XMB may not spare the larger pool: fall back so Wi-Fi still comes up */
+        log_msg("sceNetInit %08X at %d KB, retrying at 64", r, kb);
+        kb = 64;
+        r = sceNetInit(kb * 1024, cfg.net_priority, 0x1000, cfg.net_priority, 0x1000);
+    }
     log_msg("sceNetInit %08X", r);
     if (r < 0 && !start) return r;
     g_net_mine = r >= 0;
+    if (r >= 0) g_pool_kb = kb;         /* the pool we actually got, 64 if the fallback ran */
     log_msg("sceNetInetInit %08X", sceNetInetInit());
     log_msg("sceNetApctlInit %08X", sceNetApctlInit(0x1800, 48));
     return r < 0 ? r : 0;
@@ -914,6 +923,15 @@ static int cmd_status_text(char *buf, int max)
 
 static int cmd_usb(int mode) { return rcUsbMode(mode); }
 
+/* net pool numbers for `pspdb info` (point 3): total given, high-water used, free now */
+static int cmd_net_info(char *buf, int max)
+{
+    SceNetMallocStat ms;
+    if (!g_net_mine || sceNetGetMallocStat(&ms) < 0) return 0;
+    return cmd_fmt(buf, max, "net_pool=%d\nnet_pool_max=%d\nnet_pool_free=%d\n", ms.pool, ms.maximum, ms.free);
+}
+#define CMD_INFO_EXTRA cmd_net_info
+
 #include "cmds.c"
 
 /* ------------------------------------------------------------------ */
@@ -1022,6 +1040,15 @@ static void serve_client(int c, unsigned int from)
     rcInput(0, 0, 0);
 }
 
+/* pool the net stack was given, its high-water use and what is free now (point 3 diagnostics) */
+static void log_mallocstat(const char *when)
+{
+    SceNetMallocStat ms;
+    if (!g_net_mine) return;
+    if (sceNetGetMallocStat(&ms) < 0) return;
+    log_msg("net pool %s: total=%d max=%d free=%d", when, ms.pool, ms.maximum, ms.free);
+}
+
 static int open_listen(void)
 {
     int s = sceNetInetSocket(AF_INET, SOCK_STREAM, 0);
@@ -1032,14 +1059,22 @@ static int open_listen(void)
         /*
          * A game leaves the stack a 48 KB pool; default TCP buffers let ~40 KB
          * of a file upload pile up in it and the stack died for good. In the
-         * XMB 70 KB transfers broke the connection too. Small buffers
-         * (inherited by accepted sockets) keep transfers inside the pool.
+         * XMB 70 KB transfers broke the connection too. So in a game keep the
+         * buffers tiny (inherited by accepted sockets) to stay inside the pool.
+         * Only a 128 KB pool (XMB default) has room for larger buffers, which
+         * hold more than the Wi-Fi bandwidth-delay product (~16 KB) so the
+         * transfer does not stall on ACKs. 16 KB is the ceiling that stays
+         * safe: mbuf overhead multiplies each buffer KB, and 32 KB drove the
+         * pool high-water to ~130 KB and killed the connection (see pspdb.log).
+         * Keyed to the pool actually in use (g_pool_kb), so a game's 48 KB and
+         * a configured or fallback 64 KB XMB pool keep the tiny 8 KB buffers.
          */
-        int sz = 8 * 1024;
-        log_msg("small tcp buffers: %d %d",
+        int sz = (g_pool_kb >= 128 ? 16 : 8) * 1024;
+        log_msg("tcp buffers %d: %d %d", sz,
                 sceNetInetSetsockopt(s, SOL_SOCKET, SO_RCVBUF, &sz, sizeof(sz)),
                 sceNetInetSetsockopt(s, SOL_SOCKET, SO_SNDBUF, &sz, sizeof(sz)));
     }
+    log_mallocstat("at listen");
     struct sockaddr_in a;
     memset(&a, 0, sizeof(a));
     a.sin_len = sizeof(a);
@@ -1169,6 +1204,7 @@ static int server_thread(SceSize args, void *argp)
                         auth_log("not in the allow= list, turned away:", who);
                     }
                     sceNetInetClose(c);
+                    log_mallocstat("after client");
                 }
             }
         }

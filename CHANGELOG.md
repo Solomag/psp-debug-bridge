@@ -2,6 +2,13 @@
 
 Full release notes are on the [Releases](../../releases) page. Updating: copy `SEPLUGINS/pspdb/` over the old one (keep your own `pspdb.ini`) and reboot the PSP; take `pc/` from the same release.
 
+## 2.16.0
+Faster file transfer over Wi-Fi, with the protocol on the wire unchanged and USB untouched. Update both the plugin and `pc/`.
+- A `get` chunk now leaves in one TCP segment — its 4-byte length and the data together — instead of two. With `TCP_NODELAY` that was two packets per block; now it is one burst.
+- In the XMB the network pool default rises 64 → 128 KB (it falls back to 64 KB if the larger pool will not allocate) and the TCP socket buffers rise 8 → 16 KB, so a transfer does not stall on ACKs. A game keeps its small pool and buffers unchanged.
+- `pspdb info` and `pspdb.log` report the network pool size, its high-water mark and the free space (`net_pool`, `net_pool_max`, `net_pool_free`).
+- Measured on a PSP-3000 with a 4 MiB file: XMB `get` 279 → 476 KB/s (+71%), `put` 474 → 542; in a game `get` 272 → 451 (+66%), `put` 416 → 520.
+
 ## 2.15.0
 PSP Go and other models, by code and tests: nobody has run this on anything but a PSP-3000 yet. Update both the plugin and `pc/`.
 - `pspdb info` has four new lines: `model=` (PSP-1000, PSP-2000, PSP-3000, PSP Go, PSP-E1000) with `model_code=`, `id=` (12 hex digits that stay the same for one PSP; made from its Wi-Fi address, which itself is not shown) and `root=` (the drive the plugin runs from: `ms0:` or `ef0:`). On a PSP Go also `ef_free_mb` and `ef_total_mb`.

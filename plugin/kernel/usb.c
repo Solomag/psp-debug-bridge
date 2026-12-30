@@ -264,6 +264,8 @@ static void reclaim(struct UsbdDeviceReq *req)
 static void drain_in(void)
 {
     int s;
+    /* An idle slot (retcode <= 0) makes reclaim return at once, so this waits
+     * only on the slots actually queued -- at most the two in flight, not all. */
     sceUsbbdReqCancelAll(&g_endp[1]);
     for (s = 0; s < USB_SEND_SLOTS; s++)
         reclaim(&g_in_req[s]);
@@ -507,9 +509,11 @@ int usb_send_start(int slot, const void *buf, int size)
 
     struct UsbdDeviceReq *req = &g_in_req[slot];
     if (req->retcode > 0) {             /* a previous send on this slot still queued */
-        drain_in();
-        if (req->retcode > 0)
+        reclaim(req);                   /* wait for this slot only; a sibling slot may be legitimately in flight */
+        if (req->retcode > 0) {
+            g_last_error = req->retcode;
             return USB_ERR_REQUEST;
+        }
     }
     memset(req, 0, sizeof(*req));
     req->endp = &g_endp[1];

@@ -239,10 +239,46 @@ static int is_cached(const void *p)
     return ((u32)p & 0x40000000) == 0 && ((u32)p >> 29) != 5;
 }
 
+/*
+ * A request the bus driver still owns must not be reused. sceUsbbdReqCancelAll
+ * can return SCE_ERROR_USB_DRIVER_IS_SYSTEM (0x80243006) while a packet is
+ * mid-DMA: the request then stays in the driver's queue and is completed from
+ * the USB interrupt once the controller finishes the packet (microseconds).
+ * Our request structures are static and shared, so re-arming one before the
+ * driver lets go links it after itself (sceUsbbdReqRecv/Send does
+ * q->tail->unk1c = req with q->tail already == req) and then walks that
+ * self-loop forever with interrupts disabled -- a full console hang.
+ *
+ * retcode > 0 means the driver still holds the request (1 = send queued,
+ * 2 = recv queued); it drops to <= 0 only once the completion callback (which
+ * sets our event flag) has run and the request has been unlinked. So wait for
+ * retcode to clear before touching the structure again.
+ */
+static void reclaim(struct UsbdDeviceReq *req)
+{
+    int i;
+    for (i = 0; i < 400 && req->retcode > 0; i++)
+        sceKernelDelayThread(250);      /* <=100 ms; normally one or two spins */
+}
+
+static void drain_in(void)
+{
+    int s;
+    sceUsbbdReqCancelAll(&g_endp[1]);
+    for (s = 0; s < USB_SEND_SLOTS; s++)
+        reclaim(&g_in_req[s]);
+}
+
+static void drain_out(void)
+{
+    sceUsbbdReqCancelAll(&g_endp[2]);
+    reclaim(&g_out_req);
+}
+
 static void cancel_all(void)
 {
-    sceUsbbdReqCancelAll(&g_endp[1]);
-    sceUsbbdReqCancelAll(&g_endp[2]);
+    drain_in();
+    drain_out();
     g_out_pending = 0;
 }
 
@@ -388,7 +424,7 @@ void usb_reset_again(int seen)
 
 void usb_rx_drop(void)
 {
-    sceUsbbdReqCancelAll(&g_endp[2]);
+    drain_out();
     g_out_pending = 0;
     sceKernelClearEventFlag(g_events, ~(u32)EV_OUT_DONE);
 }
@@ -408,6 +444,11 @@ static int recv_or_wake(void *buf, int size, SceUInt timeout_us, u32 wake_bits)
     }
 
     if (!g_out_pending) {
+        if (g_out_req.retcode > 0) {    /* bus driver still owns the last recv */
+            drain_out();
+            if (g_out_req.retcode > 0)  /* could not withdraw it: wait, do not re-arm */
+                return USB_ERR_TIMEOUT;
+        }
         sceKernelDcacheInvalidateRange(buf, (size + 63) & ~63);
         memset(&g_out_req, 0, sizeof(g_out_req));
         g_out_req.endp = &g_endp[2];
@@ -465,12 +506,18 @@ int usb_send_start(int slot, const void *buf, int size)
         sceKernelDcacheWritebackRange(buf, size);
 
     struct UsbdDeviceReq *req = &g_in_req[slot];
+    if (req->retcode > 0) {             /* a previous send on this slot still queued */
+        drain_in();
+        if (req->retcode > 0)
+            return USB_ERR_REQUEST;
+    }
     memset(req, 0, sizeof(*req));
     req->endp = &g_endp[1];
     req->data = (void *)buf;
     req->size = size;
     req->func = on_in_done;
     req->arg = (void *)slot;
+    req->unkc = 1;      /* bus driver appends a zero-length packet when size % maxpacket == 0 */
     g_in_gen[slot] = g_gen;
     sceKernelClearEventFlag(g_events, ~(u32)(EV_IN_DONE0 << slot));
     int ret = sceUsbbdReqSend(req);

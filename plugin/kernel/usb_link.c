@@ -136,15 +136,16 @@ int usb_link_state(void)
 
 /*
  * Two send buffers: one goes out over USB while the next is filled (a file
- * read from the Memory Stick, say). A full one holds TX_FILL bytes, never a
- * multiple of the packet size, so each transfer ends the PC's read itself.
+ * read from the Memory Stick, say). The bus driver appends a zero-length
+ * packet when a transfer is an exact multiple of the packet size (usb.c sets
+ * UsbdDeviceReq.unkc), so each transfer ends the PC's read itself and a full
+ * buffer may be the whole TX_SIZE.
  */
 #define RX_SIZE 16384
 #define TX_SIZE 16384
-#define TX_FILL (TX_SIZE - 1)
+#define TX_FILL TX_SIZE
 static unsigned char s_rx[RX_SIZE] __attribute__((aligned(64)));
 static unsigned char s_tx[2][TX_SIZE] __attribute__((aligned(64)));
-static unsigned char s_last[64] __attribute__((aligned(64)));
 static int s_rx_len, s_rx_pos, s_tx_len;
 static int s_tx_cur;                /* the buffer being filled */
 static int s_tx_busy[2];            /* queued in USB send slot 0 / 1 */
@@ -174,20 +175,6 @@ int usb_link_wait(int ms)
 /* the byte stream                                                     */
 /* ------------------------------------------------------------------ */
 
-/*
- * A transfer of a multiple of the packet size would not end the PC's read
- * (no zero-length packet is sent): its last byte goes in one of its own.
- */
-static int send_raw(const unsigned char *p, int n)
-{
-    if (n % RC_USB_PACKET == 0) {
-        if (n > 1 && usb_send(p, n - 1, SEND_TIMEOUT_US) < 0) return -1;
-        s_last[0] = p[n - 1];
-        return usb_send(s_last, 1, SEND_TIMEOUT_US) < 0 ? -1 : 0;
-    }
-    return usb_send(p, n, SEND_TIMEOUT_US) < 0 ? -1 : 0;
-}
-
 static int tx_wait(int slot)
 {
     if (!s_tx_busy[slot]) return 0;
@@ -213,10 +200,6 @@ static int tx_kick(void)
         return -1;
     }
     if (!n) return 0;
-    if (n % RC_USB_PACKET == 0) {       /* a short last buffer can be: sent as two, in order */
-        if (tx_drain() < 0) return -1;
-        return send_raw(s_tx[slot], n);
-    }
     if (usb_send_start(slot, s_tx[slot], n) < 0) {
         tx_drain();
         return -1;

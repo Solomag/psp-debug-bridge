@@ -2,6 +2,12 @@
 
 Full release notes are on the [Releases](../../releases) page. Updating: copy `SEPLUGINS/pspdb/` over the old one (keep your own `pspdb.ini`) and reboot the PSP; take `pc/` from the same release.
 
+## 2.16.1
+USB robustness, from a study of Sony's reverse-engineered bus driver (uofw `usbbus`). The protocol on the wire is unchanged; Wi-Fi is untouched. Copy the plugin over the old one and reboot; `pc/` is unchanged but take it from the same release.
+- A USB transfer interrupted mid-packet no longer risks a rare full console freeze. `sceUsbbdReqCancelAll` can report the driver is still finishing a packet and leave the request in its queue; the plugin now waits for the driver to let go before it reuses the request, instead of re-arming it into a self-referencing loop walked with interrupts disabled.
+- The bus driver now appends the terminating zero-length packet itself (the request's `unkc` flag) when a transfer is an exact multiple of the packet size, so the plugin no longer splits off the last byte by hand.
+- Measured on a PSP-3000, 16 MB over USB: unchanged from 2.16.0 (PEEK ~16 MB/s, `get` ~7.9, `put` ~5.9) — the ceiling for file transfer is the Memory Stick, not the USB link. These are reliability fixes, not a speed change.
+
 ## 2.16.0
 Faster file transfer over Wi-Fi, with the protocol on the wire unchanged and USB untouched. Update both the plugin and `pc/`.
 - A `get` chunk now leaves in one TCP segment — its 4-byte length and the data together — instead of two. With `TCP_NODELAY` that was two packets per block; now it is one burst.

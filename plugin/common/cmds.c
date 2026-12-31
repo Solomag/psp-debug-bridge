@@ -460,6 +460,39 @@ static int cmd_modlog(void)
     return ok ? 0 : -1;
 }
 
+/*
+ * OUTPUT: the program's captured stdout/stderr, from a cursor (q->a = bytes the
+ * PC already has). First chunk is a header of two u32 { total, dropped }; the
+ * data chunks that follow are the bytes from max(cursor, dropped) up to total.
+ * rcOutput(RC_OUTPUT_GRAB) freezes the ring into a kernel-side snapshot in one
+ * atomic step, and we stream that frozen window out in pieces: it does not move
+ * between pieces, so a chatty program cannot wrap the ring and leave a silent gap,
+ * and the 16 KB buffer stays in the kernel, not in this shared code that the
+ * memory-tight Wi-Fi module also compiles. The header's `dropped`/`first` matches
+ * the snapshot exactly.
+ */
+static int cmd_output(const rc_req *q)
+{
+    char buf[1024];
+    rc_out_stat st;
+    int len = rcOutput(RC_OUTPUT_GRAB, NULL, 0, &st);
+    if (!st.active) return send_resp(RC_OUTPUT_OFF, 0);
+    if (send_resp(0, RC_LEN_CHUNKED) != 0) return -1;
+
+    unsigned int hdr[2] = { st.total, st.first };
+    int ok = send_chunk(hdr, sizeof(hdr)) == 0;
+    unsigned int skip = q->a > st.first ? q->a - st.first : 0;   /* bytes the PC already has */
+    int off = skip > (unsigned int)len ? len : (int)skip;
+    while (ok && off < len) {
+        int n = rcOutput((unsigned int)off, buf, sizeof(buf), 0);
+        if (n <= 0) break;
+        ok = send_chunk(buf, n) == 0;
+        off += n;
+    }
+    if (ok) ok = send_chunk(NULL, 0) == 0;
+    return ok ? 0 : -1;
+}
+
 /* PS: modules, then threads, as text lines batched into chunks */
 static int cmd_ps(void)
 {
@@ -749,6 +782,7 @@ static int cmd_dispatch(const rc_req *q)
     case RC_CMD_HASH:    r = cmd_hash(q); break;
     case RC_CMD_SWAP:    r = cmd_swap(q); break;
     case RC_CMD_MODLOG:  r = cmd_modlog(); break;
+    case RC_CMD_OUTPUT:  r = cmd_output(q); break;
     default:             r = send_resp(-1, 0); break;
     }
     if (locked) rcLock(0);

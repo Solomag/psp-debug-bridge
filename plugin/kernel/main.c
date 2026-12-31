@@ -62,7 +62,9 @@ static struct {
     int trace_kb;        /* trace buffer, in kernel memory */
     int watchdog;        /* a hung PSP turns off and back on (watchdog.c) */
     int stay_awake;      /* no automatic sleep */
-} cfg = { 20, 300, PSP_MEMORY_PARTITION_USER, 1, 1, 10, 700, 60, "", 1, 1, 1, 0, 256, 0, 0 };
+    int output_log;      /* 1: capture the program's own stdout/stderr (output.c) */
+    int output_kb;       /* that ring buffer's size, KB (1..16) */
+} cfg = { 20, 300, PSP_MEMORY_PARTITION_USER, 1, 1, 10, 700, 60, "", 1, 1, 1, 0, 256, 0, 0, 1, 8 };
 static SceUID g_reserve = -1;
 
 /* ------------------------------------------------------------------ */
@@ -189,6 +191,8 @@ static void read_config(void)
             else if (!strcmp(line, "trace_kb")) cfg.trace_kb = parse_int(v);
             else if (!strcmp(line, "watchdog")) cfg.watchdog = parse_int(v);
             else if (!strcmp(line, "stay_awake")) cfg.stay_awake = parse_int(v);
+            else if (!strcmp(line, "output_log")) cfg.output_log = parse_int(v);
+            else if (!strcmp(line, "output_kb")) cfg.output_kb = parse_int(v);
             else if (!strcmp(line, "exclude")) {
                 int k = 0;
                 while (v[k] && v[k] != '\r' && k < (int)sizeof(cfg.exclude) - 1) { cfg.exclude[k] = v[k]; k++; }
@@ -2171,6 +2175,8 @@ int module_start(SceSize args, void *argp)
     read_config();
     if (cfg.trace && sceKernelInitApitype() < 0x200)    /* games and homebrew, not the XMB */
         trace_boot(cfg.trace_kb);
+    if (cfg.output_log && sceKernelInitApitype() < 0x200) /* capture the program's stdout/stderr, not the XMB's */
+        output_init(cfg.output_kb);
     crash_init(cfg.crash_log);
     {
         /*

@@ -2,6 +2,13 @@
 
 Full release notes are on the [Releases](../../releases) page. Updating: copy `SEPLUGINS/pspdb/` over the old one (keep your own `pspdb.ini`) and reboot the PSP; take `pc/` from the same release.
 
+## 2.17.0
+The running program's own output. Update both the plugin and `pc/`; with an older plugin or tool, nothing else changes.
+- `pspdb output` prints the game's or homebrew's own `stdout`/`stderr` (its `printf`), captured from the moment the program starts — not the plugin's log (`pspdb log`), the program's own writing. `pspdb output -f` follows it live until Ctrl-C. Over Wi-Fi and over USB alike.
+- How: a small kernel IO driver with `sceKernelStdoutReopen`/`StderrReopen` catches what the program prints (the same mechanism pspsdk and PSPLink use), into a bounded ring in the plugin's own memory — nothing is taken from the program, and nothing costs anything while it prints nothing. Only in a game or homebrew, never in the XMB. With PSPLink loaded its shell keeps the output and pspdb's ring stays empty.
+- `pspdb.ini`: `output_log=1` (on by default) and `output_kb=8` (the ring, 1..16 KB). The last `output_kb` KB are kept; when more is printed between reads, `pspdb output` says how much was dropped.
+- A PC tool older than 2.17 cannot ask for it; an older plugin answers that it has no capture.
+
 ## 2.16.1
 USB robustness, from a study of Sony's reverse-engineered bus driver (uofw `usbbus`). The protocol on the wire is unchanged; Wi-Fi is untouched. Copy the plugin over the old one and reboot; `pc/` is unchanged but take it from the same release.
 - A USB transfer interrupted mid-packet no longer risks a rare full console freeze. `sceUsbbdReqCancelAll` can report the driver is still finishing a packet and leave the request in its queue; the plugin now waits for the driver to let go before it reuses the request, instead of re-arming it into a self-referencing loop walked with interrupts disabled.

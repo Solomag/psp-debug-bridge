@@ -13,7 +13,7 @@
 #ifndef RC_PROTOCOL_H
 #define RC_PROTOCOL_H
 
-#define RC_VERSION      "2.16.1"
+#define RC_VERSION      "2.17.0"
 #define RC_PRODUCT      "PSP Debug Bridge"
 
 /* rcNetLoad: the program loaded network modules while we were loading them; still loading after 10 s
@@ -72,6 +72,7 @@ enum {
     RC_CMD_AUTH    = 48, /* Wi-Fi only, see RC_AUTH_* below */
     RC_CMD_MODLOG  = 49, /* -> chunked text lines, see MODLOG below */
     RC_CMD_SWAP    = 47,/* a = length of "NEW\nNAME\nOLD": NAME becomes OLD and NEW becomes NAME */
+    RC_CMD_OUTPUT  = 50, /* a = cursor (bytes already read); see OUTPUT below */
 };
 
 enum { RC_FREEZE_ADD = 0, RC_FREEZE_REMOVE = 1, RC_FREEZE_CLEAR = 2, RC_FREEZE_LIST = 3 };
@@ -243,6 +244,8 @@ typedef struct {
  * A plugin older than 2.13 answers -1 (no such command) and needs no password. USB never asks.
  */
 #define RC_ERR_AUTH         (-23)
+/* OUTPUT: capture of the program's stdout/stderr is off (XMB, or output_log=0 in the ini) */
+#define RC_OUTPUT_OFF       (-24)
 #define RC_AUTH_HELLO       0
 #define RC_AUTH_PROOF       1
 #define RC_AUTH_NONE        1
@@ -305,6 +308,23 @@ typedef struct {
  *                             still loaded
  *   X|seq                     written over by a newer one while the list was read
  */
+/*
+ * OUTPUT: the program's own stdout and stderr, captured into a ring buffer in
+ * kernel memory from the moment the game / homebrew starts (output_log=1 in the
+ * ini; never in the XMB). The PC keeps a cursor: the number of bytes it has
+ * already taken. rcOutput / RC_CMD_OUTPUT, a = that cursor.
+ *   status RC_OUTPUT_OFF: capture is not running (XMB, or output_log=0).
+ *   status 0, len RC_LEN_CHUNKED: the first chunk is a header of two u32,
+ *     { total, dropped }: total = bytes ever written to the ring; dropped =
+ *     oldest byte still kept (bytes lost to wrap below the cursor). The data
+ *     chunks that follow are the bytes from max(cursor, dropped) to total.
+ *   The PC sets its new cursor to total. If total < cursor the program was
+ *     restarted (the ring was cleared): the PC resets its cursor to 0 first.
+ * A plugin older than 2.17 answers -1 (no such command): the PC says so.
+ */
+#define RC_OUTPUT_RING_MIN  1       /* KB, output_kb clamp */
+#define RC_OUTPUT_RING_MAX  16
+
 #define RC_PS_MODULES   0
 #define RC_PS_THREADS   1
 

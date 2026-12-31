@@ -39,4 +39,15 @@ int rcProf(int op, unsigned int a, unsigned int b, void *dst, int max);  /* RC_P
 int rcModLog(int idx, char *out, int max);   /* MODLOG line idx (0: the header, takes the snapshot); 0 = no more */
 int rcTrace(int op, int arg, void *dst, int max);  /* RC_TRACE_*: see rc_protocol.h */
 
+/* the program's captured stdout/stderr (output.c) */
+#define RC_OUTPUT_MAX  (16 * 1024)   /* the largest ring; the frozen snapshot is this big */
+#define RC_OUTPUT_GRAB 0xFFFFFFFFu   /* from == this: freeze the ring, return the window length */
+typedef struct { unsigned int total; unsigned int first; int active; } rc_out_stat;
+int rcOutput(unsigned int from, char *out, int max, rc_out_stat *st);
+/* from == RC_OUTPUT_GRAB: freeze the live ring into an internal snapshot, fill *st (total
+ * bytes ever written, first = oldest byte kept, active), return the snapshot length
+ * (total - first). from < that length: copy up to max bytes from the snapshot at offset
+ * `from`, return the count. The snapshot holds still between pieces, so one OUTPUT reply
+ * is always one consistent window; only cmd_output calls this, one command at a time. */
+
 #endif

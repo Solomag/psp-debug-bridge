@@ -1,7 +1,9 @@
 """PSP Debug Bridge (pspdb): drive a PSP from the PC through the pspdb plugin,
 over USB (libusb/WinUSB) or Wi-Fi.
 
-Usage (python -X utf8 pspdb.py ...):
+Usage (python -X utf8 pspdb.py ...). Commands fall into three groups:
+
+Core, like adb:
   pspdb ping                    info from the PSP (mode, game, link, free memory)
   pspdb find                    find the PSP on the LAN (UDP broadcast)
   pspdb shot [file.png]         screenshot -> shots/latest.png (prints the path)
@@ -10,59 +12,80 @@ Usage (python -X utf8 pspdb.py ...):
   pspdb hold R 2000             hold for N ms
   pspdb stick 0 -1 500          analog stick x y (-1..1) for N ms (up = -1)
   pspdb home                    HOME menu (in a game; close it with pspdb press o)
-  pspdb exit                    quit the game to the XMB (plugin answers again after ~1.5 min)
   pspdb release                 release everything
-  pspdb record FILE SECONDS     record the buttons and the stick on the PSP (also: record start, then
-                                record stop FILE); FILE is text: FRAMES BUTTONS [LX LY] per line
-  pspdb replay FILE             play such a file back on the PSP, frame by frame (replay stop to abort)
+  pspdb run PSP_PATH            start an EBOOT.PBP (homebrew) or .ISO/.CSO; answers again after the reboot
+  pspdb exit                    quit the game to the XMB (plugin answers again after ~1.5 min)
+  pspdb reboot [xmb|cold|off]   back to the XMB (default) / full reboot / power off
+  pspdb wait [S]                wait until the plugin answers (after reboot/run), max S s (120)
   pspdb get PSP_PATH [file]     copy a file from the PSP (e.g. ms0:/SEPLUGINS/pspdb/pspdb.log)
   pspdb put file PSP_PATH       copy a file to the PSP (re-read and compared)
-  pspdb log [N]                 last N lines of the plugin log (default 40)
-  pspdb crash [all|clear]       crash log: the latest crash (cause, EPC, registers, module + offset),
-                                all of them, or delete the log
-  pspdb test SCENARIO           run a scenario (script commands + expect REF.png / timeout / elf), compare
-                                screenshots, print the call stack of a crash; exit code 0 passed, 1 failed,
-                                2 crashed, 3 timeout, 4 could not start. --update saves the reference
-                                pictures; --elf, --out, --timeout
-  pspdb symbolize ELF [LOG]     crash log -> call stack with functions and source lines (ELF built with -g):
-                                EPC, RA and the return addresses found on the stack, latest crash
-                                (--all: every one). LOG = a saved crash.log, or - for stdin; without LOG
-                                it is read from the PSP. --json: machine format. --module NAME: which
-                                module the ELF is (found by itself otherwise). No gdb or PSPLink.
   pspdb put folder PSP_DIR      copy a whole folder (PSP_DIR is created; same-size files skipped)
   pspdb mkdir PSP_DIR           create a folder (and its parents)
+  pspdb ls PSP_DIR              list a folder (D/F, size, name)
+  pspdb rm PSP_PATH [...]       delete files or empty folders; a name may end in * (e.g. ms0:/*.H2W)
   pspdb info                    battery, clocks, firmware/ARK, free space
   pspdb battery [N]             battery log (plugin writes it every minute): last N lines,
                                 drain rate; full log -> battery/battery.csv
-  pspdb screen on|off           backlight on/off, links stay up (instead of sleep: no wake-on-LAN on PSP)
-  pspdb wait [S]                wait until the plugin answers (after reboot/run), max S s (120)
-  pspdb reboot [xmb|cold|off]   back to the XMB (default) / full reboot / power off
-  pspdb run PSP_PATH            start an EBOOT.PBP (homebrew) or .ISO/.CSO; answers again after the reboot
-  pspdb plugins [on|off NAME]   list ARK plugins, or switch the lines whose path contains NAME
-  pspdb plugins install FILE.prx|FOLDER WHERE   copy a plugin to the PSP and switch it on (WHERE: vsh,game...);
-                                also: remove NAME [files], history, rollback [VERSION], confirm. If the XMB
-                                does not come up after a change, the next boot puts the old list back
-  pspdb saves                   the saves on the PSP; saves backup [NAME ...]: copy the changed ones to the PC,
-                                every version kept; also: history [NAME], diff NAME [A [B]],
-                                restore NAME VERSION, repair
-  pspdb settings [on|off NAME]  the same for ARK settings (ARK_01234/SETTINGS.TXT)
-  pspdb ls PSP_DIR              list a folder (D/F, size, name)
-  pspdb rm PSP_PATH [...]       delete files or empty folders; a name may end in * (e.g. ms0:/*.H2W)
-  pspdb ps [m|t] [TEXT]         loaded modules (m) and threads (t); TEXT filters by name
-  pspdb modlog [TEXT]           the modules started since pspdb was, in order, with the time of each and
-                                the ones unloaded since (the last 96); modlog save FILE.json: the same as JSON
-  pspdb load PSP_PATH.prx       load and start a .prx from the Memory Stick (no reboot)
-  pspdb load PSP_PATH.prx stop  stop and unload it (only modules loaded with pspdb load)
+  pspdb log [N]                 last N lines of the plugin's own log (default 40)
+  pspdb output [-f]             the running game's or homebrew's own stdout/stderr (printf); -f keeps
+                                following it live until Ctrl-C (needs output_log=1 in pspdb.ini)
   pspdb view [full] [N]         live picture in a window (half size frames; full = 480x272, slower);
                                 keys held in the window are held on the PSP; N = quit after N frames;
                                 F9 starts/stops recording to shots/ (needs ffmpeg)
   pspdb video FILE [S] [full]   record the screen to FILE (.mp4; needs ffmpeg) for S seconds or until
                                 Ctrl+C; half size frames unless full. No sound
   pspdb fps [S]                 frame rate on the PSP, measured over S seconds (default 1, max 10)
+  pspdb screen on|off           backlight on/off, links stay up (instead of sleep: no wake-on-LAN on PSP)
+  pspdb usb storage             XMB only: the Memory Stick becomes a USB drive on the PC
+                                (the debug link is off meanwhile; file commands are refused)
+  pspdb usb back                back to the debug link (goes over Wi-Fi; unplugging the cable works too)
+  pspdb password [WORD|-]       the word asked by a PSP with password= in its pspdb.ini (Wi-Fi): remember it
+                                on this PC (in pspdb.json, as plain text), - forgets it; without WORD: is one
+                                set? The PSPDB_PASSWORD variable is used first
+  pspdb script FILE             run pspdb commands from a file, one per line; # starts a comment;
+                                stops at the first error. Also: sleep S (seconds, may be 0.5)
+
+For developers (details: docs/developer.md):
+  pspdb crash [all|clear]       crash log: the latest crash (cause, EPC, registers, module + offset),
+                                all of them, or delete the log
+  pspdb symbolize ELF [LOG]     crash log -> call stack with functions and source lines (ELF built with -g):
+                                EPC, RA and the return addresses found on the stack, latest crash
+                                (--all: every one). LOG = a saved crash.log, or - for stdin; without LOG
+                                it is read from the PSP. --json: machine format. --module NAME: which
+                                module the ELF is (found by itself otherwise). No gdb or PSPLink.
+  pspdb test SCENARIO           run a scenario (script commands + expect REF.png / timeout / elf), compare
+                                screenshots, print the call stack of a crash; exit code 0 passed, 1 failed,
+                                2 crashed, 3 timeout, 4 could not start. --update saves the reference
+                                pictures; --elf, --out, --timeout
+  pspdb profile [SECONDS]       where the running program spends its time (default 5 s): the hottest functions,
+                                and a file for speedscope.app. --elf app.elf names functions and lines
+                                (else module + offset); --rate HZ (1000), --thread NAME, --out FILE, --json
+  pspdb ps [m|t] [TEXT]         loaded modules (m) and threads (t); TEXT filters by name
+  pspdb modlog [TEXT]           the modules started since pspdb was, in order, with the time of each and
+                                the ones unloaded since (the last 96); modlog save FILE.json: the same as JSON
   pspdb mem [all]               memory partitions and the blocks in them (user and volatile memory;
                                 all: every partition), free gaps between blocks
   pspdb mem save FILE.json      the partitions, blocks, threads (with stacks) and modules as JSON
   pspdb peek ADDR LEN [FILE]    read memory (hex dump, or saved to FILE)
+  pspdb trace start [KB]        record allocations from now on (KB: buffer size in kernel memory)
+  pspdb trace stop|status       stop recording / how many records, dropped, hooks
+  pspdb trace [show] [FILE.json]  the records in order (and saved as JSON); trace=1 in pspdb.ini
+                                records from the plugin's start, before the game loads
+  pspdb load PSP_PATH.prx       load and start a .prx from the Memory Stick (no reboot)
+  pspdb load PSP_PATH.prx stop  stop and unload it (only modules loaded with pspdb load)
+  pspdb plugins [on|off NAME]   list ARK plugins, or switch the lines whose path contains NAME
+  pspdb plugins install FILE.prx|FOLDER WHERE   copy a plugin to the PSP and switch it on (WHERE: vsh,game...);
+                                also: remove NAME [files], history, rollback [VERSION], confirm. If the XMB
+                                does not come up after a change, the next boot puts the old list back
+  pspdb settings [on|off NAME]  the same for ARK settings (ARK_01234/SETTINGS.TXT)
+
+For games (details: docs/games.md):
+  pspdb record FILE SECONDS     record the buttons and the stick on the PSP (also: record start, then
+                                record stop FILE); FILE is text: FRAMES BUTTONS [LX LY] per line
+  pspdb replay FILE             play such a file back on the PSP, frame by frame (replay stop to abort)
+  pspdb saves                   the saves on the PSP; saves backup [NAME ...]: copy the changed ones to the PC,
+                                every version kept; also: history [NAME], diff NAME [A [B]],
+                                restore NAME VERSION, repair
   pspdb scan new [8|16|32|float] [VALUE]  start looking for a value in user memory (all, or VALUE)
   pspdb scan eq|ne|gt|lt VALUE  keep the addresses whose value is now =, !=, >, < VALUE
                                 (integers are unsigned; float: 100 means 99.5..100.5)
@@ -80,21 +103,6 @@ Usage (python -X utf8 pspdb.py ...):
                                 game's ID: PATH on the PSP (ms0:/...; PATH.bak keeps the original,
                                 e.g. ms0:/SEPLUGINS/TempAR/CHEAT.DB) or a file on the PC
                                 (scan keeps its state in pspdb-scan.bin in the current folder)
-  pspdb profile [SECONDS]       where the running program spends its time (default 5 s): the hottest functions,
-                                and a file for speedscope.app. --elf app.elf names functions and lines
-                                (else module + offset); --rate HZ (1000), --thread NAME, --out FILE, --json
-  pspdb trace start [KB]        record allocations from now on (KB: buffer size in kernel memory)
-  pspdb trace stop|status       stop recording / how many records, dropped, hooks
-  pspdb trace [show] [FILE.json]  the records in order (and saved as JSON); trace=1 in pspdb.ini
-                                records from the plugin's start, before the game loads
-  pspdb usb storage             XMB only: the Memory Stick becomes a USB drive on the PC
-                                (the debug link is off meanwhile; file commands are refused)
-  pspdb usb back                back to the debug link (goes over Wi-Fi; unplugging the cable works too)
-  pspdb password [WORD|-]       the word asked by a PSP with password= in its pspdb.ini (Wi-Fi): remember it
-                                on this PC (in pspdb.json, as plain text), - forgets it; without WORD: is one
-                                set? The PSPDB_PASSWORD variable is used first
-  pspdb script FILE             run pspdb commands from a file, one per line; # starts a comment;
-                                stops at the first error. Also: sleep S (seconds, may be 0.5)
 
 Options: --usb / --wifi / --psplink (default: USB if the PSP is plugged in, else
          PSPLink's usbhostfs_pc if it runs on this PC, else Wi-Fi),
@@ -114,6 +122,7 @@ Buttons: x o s t (or cross circle square triangle, ✕ ○ □ △), l r start s
 from __future__ import annotations
 
 import argparse
+import codecs
 import hashlib
 import hmac
 import json
@@ -142,6 +151,8 @@ CMD_MEM, CMD_PEEK, CMD_TRACE, CMD_POKE, CMD_FREEZE, CMD_MACRO = 22, 23, 24, 25, 
 CMD_DELTA = 28
 CMD_AUTH = 48
 CMD_MODLOG = 49
+CMD_OUTPUT = 50
+OUTPUT_OFF = -24
 AUTH_HELLO, AUTH_PROOF, AUTH_NONE = 0, 1, 1
 MACRO_STATUS, MACRO_RECORD, MACRO_STOP, MACRO_PLAY, MACRO_READ, MACRO_LOAD = 0, 1, 2, 3, 4, 5
 MACRO_IDLE, MACRO_RECORDING, MACRO_PLAYING = 0, 1, 2
@@ -160,7 +171,7 @@ USB_ERRORS = {-1: "bad mode", -2: "storage mode works in the XMB only (quit the 
               -5: "the XMB's USB Connection or the Camera app has the port: leave it on the PSP first",
               -6: "PSPLink has the USB port (pspdb uses its connection)"}
 ERR_BUSY, ERR_STORAGE, ERR_PROTECTED, ERR_AUTH = -20, -21, -22, -23
-PC_VERSION = "2.16.1"     # the plugin version this tool was released with (tools/package.sh checks it)
+PC_VERSION = "2.17.0"     # the plugin version this tool was released with (tools/package.sh checks it)
 USB_VID, USB_PID = 0x054C, 0x01CE
 USB_EP_IN, USB_EP_OUT, USB_PACKET = 0x81, 0x02, 64
 USB_REQ_RESET, USB_RESET_ACK = 1, -30
@@ -986,6 +997,19 @@ class Psp:
                 raise PspError(f"modlog: a line the PSP sent makes no sense: {line!r}") from None
         return out
 
+    def output(self, cursor: int) -> tuple[int, int, int, bytes]:
+        """The running program's own stdout/stderr from byte `cursor`.
+        Returns (status, total, dropped, data): status 0 ok (data = the new bytes,
+        total = bytes ever written, dropped = oldest byte still kept); status < 0 is
+        the PSP's code (OUTPUT_OFF: capture off; -1: plugin older than 2.17)."""
+        st, data = self.retrying(CMD_OUTPUT, cursor & 0xFFFFFFFF)
+        if st < 0:
+            return st, 0, 0, b""
+        if len(data) < 8:
+            raise PspError("output: short reply from the PSP")
+        total, dropped = struct.unpack_from("<II", data, 0)
+        return 0, total, dropped, data[8:]
+
     def mem(self) -> dict:
         """partitions, UID types and memory blocks (rc_protocol.h MEM lines), numbers as ints"""
         st, data = self.request(CMD_MEM)
@@ -1494,6 +1518,68 @@ def modlog_text(j: dict, flt: str) -> list[str]:
         out.append(f"{m['seq']:4d} {m['ms'] / 1000:10.3f}  {m['uid']:08X}  {m['text_addr']:08X} {m['size']:10d}  "
                    f"{m['version']:<5}  {m['name']} [{kind}]" + ("" if m["loaded"] else "  (unloaded since)"))
     return out
+
+
+def output_cmd(p: "Psp", follow: bool) -> None:
+    """Print the running program's own stdout/stderr. One shot, or -f to follow."""
+    def explain(st: int) -> str:
+        if st == OUTPUT_OFF:
+            return ("the program's output is not being captured: either you are in the XMB "
+                    "(start a game or homebrew first), or output_log=0 in pspdb.ini")
+        if st == -1:
+            return "this plugin is older than 2.17 and has no program-output capture; update the plugin"
+        return f"output failed: {st}"
+
+    dec = codecs.getincrementaldecoder("utf-8")("replace")
+    cursor = 0
+    warned_dropped = False
+    synced = False                         # have we established a baseline cursor yet?
+
+    def pull() -> bool:
+        """Fetch from the cursor and print new bytes. Returns False to stop (capture off / old plugin)."""
+        nonlocal cursor, warned_dropped, synced
+        st, total, dropped, data = p.output(cursor)
+        if st < 0:
+            raise PspError(explain(st))
+        if total < cursor:                 # the ring was cleared: the program restarted
+            cursor = 0
+            synced = False                 # treat the first read of the new program as a fresh sync
+            warned_dropped = False         # let a real overrun in it warn again
+            dec.reset()
+            print("\n--- program restarted ---", file=sys.stderr)
+            st, total, dropped, data = p.output(cursor)
+            if st < 0:
+                raise PspError(explain(st))
+        first = not synced                 # the initial sync shows the tail; that is not a loss we caused
+        if dropped > cursor and not first and not warned_dropped:
+            # mid-follow: output outran the ring between polls, so bytes we had not read are gone.
+            print(f"--- {dropped - cursor} bytes were dropped (buffer full; raise output_kb) ---",
+                  file=sys.stderr)
+            warned_dropped = True
+        elif dropped and first:
+            # the ring only ever keeps the last output_kb: earlier output simply predates this read.
+            print(f"--- earlier output not shown (showing the last {len(data)} bytes the buffer holds) ---",
+                  file=sys.stderr)
+        if data:
+            sys.stdout.write(dec.decode(data))
+            sys.stdout.flush()
+        cursor = total
+        synced = True
+        return True
+
+    pull()
+    if not follow:
+        return
+    try:
+        while True:
+            time.sleep(0.3)
+            pull()
+    except KeyboardInterrupt:
+        tail = dec.decode(b"", True)
+        if tail:
+            sys.stdout.write(tail)
+        sys.stdout.flush()
+        print()
 
 
 def module_dicts(mods: list[list[str]]) -> list[dict]:
@@ -2058,6 +2144,7 @@ def make_parser() -> argparse.ArgumentParser:
     ap.add_argument("--thread", default="", help="profile: only threads whose name contains this")
     ap.add_argument("--timeout", type=float, help="test: seconds for the whole test")
     ap.add_argument("--update", action="store_true", help="test: save the screen as the reference pictures")
+    ap.add_argument("-f", "--follow", action="store_true", help="output: keep following live until Ctrl-C")
     ap.add_argument("cmd")
     ap.add_argument("args", nargs="*")
     return ap
@@ -2555,6 +2642,16 @@ def command(p: "Psp", cmd: str, args: list[str], ms: int) -> int:
         n = int(args[0]) if args else 40
         text = p.get_file(p.at(PLUGIN_LOG)).decode("utf-8", "replace")
         print("\n".join(text.splitlines()[-n:]))
+    elif cmd == "output":
+        # -f / --follow is a parsed flag (p.opts.follow); also accept a trailing
+        # "-f" left in args, in case this came via `pspdb script` word-splitting.
+        follow = getattr(p.opts, "follow", False)
+        if args and args[0] in ("-f", "--follow"):
+            follow = True
+            args = args[1:]
+        if args:
+            raise PspError("usage: pspdb output [-f]")
+        output_cmd(p, follow)
     elif cmd == "crash":
         what = args[0] if args else "last"
         if len(args) > 1 or what not in ("last", "all", "clear"):

@@ -34,6 +34,9 @@ void guard_boot(void);              /* module_start: PLUGINS.TXT on trial, or ta
 /* modlog.c */
 void modlog_boot(void);             /* module_start: the journal of started modules begins */
 
+/* output.c */
+void output_init(int kb);           /* game/homebrew: capture the program's stdout/stderr into a ring */
+
 /* watchdog.c */
 void watchdog_start(int watchdog, int stay_awake, int disarm);
 

@@ -64,7 +64,9 @@ static struct {
     int stay_awake;      /* no automatic sleep */
     int output_log;      /* 1: capture the program's own stdout/stderr (output.c) */
     int output_kb;       /* that ring buffer's size, KB (1..16) */
-} cfg = { 20, 300, PSP_MEMORY_PARTITION_USER, 1, 1, 10, 700, 60, "", 1, 1, 1, 0, 256, 0, 0, 1, 8 };
+    int bright_value;    /* LCD brightness applied at start: -1 = leave it as the system set it */
+    int bright_raw;      /* 0: bright_value is a level 0..3; 1: a raw brightness 0..100 */
+} cfg = { 20, 300, PSP_MEMORY_PARTITION_USER, 1, 1, 10, 700, 60, "", 1, 1, 1, 0, 256, 0, 0, 1, 8, -1, 0 };
 static SceUID g_reserve = -1;
 
 /* ------------------------------------------------------------------ */
@@ -193,6 +195,19 @@ static void read_config(void)
             else if (!strcmp(line, "stay_awake")) cfg.stay_awake = parse_int(v);
             else if (!strcmp(line, "output_log")) cfg.output_log = parse_int(v);
             else if (!strcmp(line, "output_kb")) cfg.output_kb = parse_int(v);
+            else if (!strcmp(line, "brightness")) {
+                /* a level 0..3 (as the brightness button), or NN% for a raw value 0..100;
+                 * empty or -1 = leave the brightness as the system set it */
+                const char *s = v;
+                int pct = 0, has = 0, k;
+                while (*s == ' ') s++;
+                for (k = 0; s[k] && s[k] != '\r'; k++) {
+                    if (s[k] == '%') pct = 1;
+                    else if (s[k] >= '0' && s[k] <= '9') has = 1;
+                }
+                cfg.bright_value = has ? parse_int(s) : -1;
+                cfg.bright_raw = pct;
+            }
             else if (!strcmp(line, "exclude")) {
                 int k = 0;
                 while (v[k] && v[k] != '\r' && k < (int)sizeof(cfg.exclude) - 1) { cfg.exclude[k] = v[k]; k++; }
@@ -1014,6 +1029,74 @@ int rcScreen(int on)
         }
     }
     log_msg("screen %d: set %X get %X -> %d", on, (u32)set, (u32)get, ret);
+    pspSdkSetK1(k1);
+    return ret;
+}
+
+/*
+ * LCD brightness. The 4 levels match the PSP's own brightness button (the impose
+ * module maps them to these values; level 3, 100, is normally only reachable on AC
+ * power, so the system caps it to 72 on battery). raw != 0: the value is a 0..100
+ * percentage passed straight to the display driver, for fine control.
+ */
+static const int s_bright_levels[4] = { 24, 40, 72, 100 };
+
+int rcBright(int value, int raw)
+{
+    int k1 = pspSdkSetK1(0);
+    int ret = -1, level = -1;
+    void (*set)(int, int) = (void *)sctrlHENFindFunction("sceDisplay_Service", "sceDisplay_driver", 0x9E3C6DC6);
+    if (raw) {
+        level = value < 0 ? 0 : value > 100 ? 100 : value;
+    } else if (value >= 0 && value <= 3) {
+        level = s_bright_levels[value];
+    }
+    if (set && level >= 0) {
+        set(level, 0);
+        if (level > 0) s_saved_brightness = level;   /* so a later `screen on` restores this */
+        scePowerTick(PSP_POWER_TICK_ALL);
+        ret = level;
+    }
+    log_msg("bright %d raw %d: set %X level %d -> %d", value, raw, (u32)set, level, ret);
+    pspSdkSetK1(k1);
+    return ret;
+}
+
+/*
+ * Turn the LCD panel itself off or on, with Wi-Fi and the rest of the system left
+ * running. Unlike rcScreen (which only drops the backlight with brightness 0, the
+ * panel still refreshing), this depowers the panel: sceDisplayDisable() clears the
+ * display-enable flag and the driver's vblank handler then drops the panel's power
+ * line (GPIO port bit 1), so a still image cannot burn in. We also take the backlight
+ * to 0 for a fully dark, power-saving state, and restore it on wake. Looked up by the
+ * old NIDs (ARK maps them to 6.60): if missing, -1. Returns the new state (1/0).
+ */
+int rcPanel(int on)
+{
+    int k1 = pspSdkSetK1(0);
+    int ret = -1;
+    void (*set)(int, int) = (void *)sctrlHENFindFunction("sceDisplay_Service", "sceDisplay_driver", 0x9E3C6DC6);
+    void (*get)(int *, int *) = (void *)sctrlHENFindFunction("sceDisplay_Service", "sceDisplay_driver", 0x31C4BAA8);
+    int (*enable)(void)  = (void *)sctrlHENFindFunction("sceDisplay_Service", "sceDisplay_driver", 0x432D133F);
+    int (*disable)(void) = (void *)sctrlHENFindFunction("sceDisplay_Service", "sceDisplay_driver", 0x681EE6A7);
+    if (enable && disable) {
+        if (!on) {
+            if (set) {
+                int level = 0, unk = 0;
+                if (get) get(&level, &unk);
+                if (level > 0) s_saved_brightness = level;
+                set(0, 0);          /* backlight off */
+            }
+            disable();              /* depower the panel: nothing can burn in */
+            ret = 0;
+        } else {
+            enable();               /* repower the panel */
+            if (set) set(s_saved_brightness > 0 ? s_saved_brightness : 72, 0);   /* backlight back */
+            scePowerTick(PSP_POWER_TICK_ALL);
+            ret = 1;
+        }
+    }
+    log_msg("panel %d: en %X dis %X set %X -> %d", on, (u32)enable, (u32)disable, (u32)set, ret);
     pspSdkSetK1(k1);
     return ret;
 }
@@ -2024,6 +2107,8 @@ static int init_thread(SceSize args, void *argp)
 {
     (void)args; (void)argp;
     read_config();
+    if (cfg.bright_value >= 0)
+        log_msg("brightness from ini: %d", rcBright(cfg.bright_value, cfg.bright_raw));
     int xmb = sceKernelInitApitype() >= 0x200;
     int hbw = !xmb && is_homebrew();
     const char *file = sceKernelInitFileName();

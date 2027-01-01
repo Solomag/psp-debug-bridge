@@ -37,6 +37,8 @@ pspdb's commands fall into three groups. `pspdb` here means `python pc/pspdb.py`
 | `adb usb` / `adb tcpip` | `pspdb --usb ...` / `pspdb --wifi ...` (default: USB when the cable is in) |
 | — | `pspdb usb storage` / `pspdb usb back` (Memory Stick as a USB drive on the PC, and back) |
 | — | `pspdb screen off/on` (backlight off with the links kept up; the PSP has no wake-on-LAN) |
+| — | `pspdb bright 0..3` / `pspdb bright 50%` (LCD brightness: a level like the PSP's own button, or a raw percentage) |
+| — | `pspdb panel off/on` (power the LCD panel itself off, not just the backlight: nothing can burn in; the links stay up) |
 | — | `pspdb fps` (frame rate of the game or the XMB) |
 | — | `pspdb script file.txt` (run pspdb commands from a file, stop at the first error) |
 

@@ -13,7 +13,7 @@
 #ifndef RC_PROTOCOL_H
 #define RC_PROTOCOL_H
 
-#define RC_VERSION      "2.17.0"
+#define RC_VERSION      "2.18.0"
 #define RC_PRODUCT      "PSP Debug Bridge"
 
 /* rcNetLoad: the program loaded network modules while we were loading them; still loading after 10 s
@@ -73,7 +73,21 @@ enum {
     RC_CMD_MODLOG  = 49, /* -> chunked text lines, see MODLOG below */
     RC_CMD_SWAP    = 47,/* a = length of "NEW\nNAME\nOLD": NAME becomes OLD and NEW becomes NAME */
     RC_CMD_OUTPUT  = 50, /* a = cursor (bytes already read); see OUTPUT below */
+    RC_CMD_BRIGHT  = 51, /* a = value, b = RC_BRIGHT_*; set the LCD brightness; status = value applied (0..100) */
+    RC_CMD_PANEL   = 52, /* a = 1 on, 0 off: power the LCD panel itself (matrix) off/on, links stay up;
+                          * status = new state (1/0). Unlike SCREEN (backlight only) the panel is
+                          * depowered, so a still image cannot burn in. A plugin older than 2.18 answers -1 */
 };
+
+/*
+ * BRIGHT: how the value in `a` is read.
+ *   RC_BRIGHT_LEVEL: a is a level 0..3, mapped as the PSP's own brightness button (impose)
+ *     does, to {24, 40, 72, 100}. Level 3 (100) is normally only reachable on AC power.
+ *   RC_BRIGHT_RAW:   a is a raw brightness 0..100 passed straight to sceDisplaySetBrightness.
+ * A plugin older than 2.18 answers -1 (no such command).
+ */
+#define RC_BRIGHT_LEVEL 0
+#define RC_BRIGHT_RAW   1
 
 enum { RC_FREEZE_ADD = 0, RC_FREEZE_REMOVE = 1, RC_FREEZE_CLEAR = 2, RC_FREEZE_LIST = 3 };
 #define RC_FREEZE_MAX   16

@@ -764,6 +764,8 @@ static int cmd_dispatch(const rc_req *q)
     case RC_CMD_REBOOT:  r = send_resp(rcReboot(q->a), 0); break;
     case RC_CMD_RUN:     r = cmd_run(q); break;
     case RC_CMD_SCREEN:  r = send_resp(rcScreen(q->a), 0); break;
+    case RC_CMD_BRIGHT:  r = send_resp(rcBright((int)q->a, (int)q->b), 0); break;
+    case RC_CMD_PANEL:   r = send_resp(rcPanel(q->a), 0); break;
     case RC_CMD_PS:      r = cmd_ps(); break;
     case RC_CMD_LOAD:    r = cmd_load(q); break;
     case RC_CMD_PAD:     r = cmd_pad(q); break;

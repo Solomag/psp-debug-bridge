@@ -46,6 +46,34 @@ class CliTest(unittest.TestCase):
             with self.assertRaises(pspdb.PspError):
                 self.run_cmd(FakePsp(Card()), cmd)      # the fake answers -1
 
+    def test_bright_levels_and_percent(self):
+        p = FakePsp(Card())
+        self.assertIn("brightness 24", self.run_cmd(p, "bright", "0"))     # level 0 -> 24
+        self.assertIn("brightness 72", self.run_cmd(p, "bright", "2"))     # level 2 -> 72
+        self.assertIn("brightness 50", self.run_cmd(p, "bright", "50%"))   # raw percent
+        self.assertIn("brightness 100", self.run_cmd(p, "bright", "100%"))
+
+    def test_bright_rejects_bad_arguments(self):
+        p = FakePsp(Card())
+        for bad in ([], ["4"], ["-1"], ["x"], ["101%"], ["-5%"], ["1", "2"]):
+            with self.assertRaises(pspdb.PspError):
+                self.run_cmd(p, "bright", *bad)
+
+    def test_panel_on_off(self):
+        p = FakePsp(Card())
+        self.assertIn("ok", self.run_cmd(p, "panel", "off"))
+        self.assertIn("ok", self.run_cmd(p, "panel", "on"))
+        for bad in ([], ["maybe"], ["on", "off"]):
+            with self.assertRaises(pspdb.PspError):
+                self.run_cmd(p, "panel", *bad)
+
+    def test_bright_and_panel_need_the_new_plugin(self):
+        p = FakePsp(Card(), old=True)
+        with self.assertRaisesRegex(pspdb.PspError, "2.18"):
+            self.run_cmd(p, "bright", "1")
+        with self.assertRaisesRegex(pspdb.PspError, "2.18"):
+            self.run_cmd(p, "panel", "off")
+
     def test_modlog_lists_the_started_modules(self):
         p = FakePsp(Card())
         p.modlog_lines = ("H|63|3|1e240\n"

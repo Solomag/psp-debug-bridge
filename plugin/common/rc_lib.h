@@ -20,6 +20,8 @@ int rcRun(const char *path, int kind);
 int rcReboot(int mode);
 int rcInfo(int *out, int n);
 int rcScreen(int on);
+int rcBright(int value, int raw);   /* set the LCD brightness: raw 0 = level 0..3, raw 1 = value 0..100; returns the value applied */
+int rcPanel(int on);   /* power the LCD panel (matrix) on/off, links stay up; returns the new state (1/0) */
 int rcPsItem(int kind, int idx, char *out, int max);
 int rcLoad(const char *path, int op);
 int rcFps(int ms, int *out);

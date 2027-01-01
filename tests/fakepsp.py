@@ -192,6 +192,12 @@ class FakePsp(pspdb.Psp):
         if cmd == 46 and not self.old:
             d = card.get(path)
             return (NOT_FOUND, b"", False) if d is None else (len(d), hashlib.sha1(d).digest(), False)
+        if cmd == pspdb.CMD_BRIGHT and not self.old:
+            if b == pspdb.BRIGHT_RAW:
+                return max(0, min(100, a)), b"", False          # raw 0..100
+            return ([24, 40, 72, 100][a] if 0 <= a <= 3 else -1), b"", False   # level -> value
+        if cmd == pspdb.CMD_PANEL and not self.old:
+            return (1 if a else 0), b"", False
         return -1, b"", False
 
 

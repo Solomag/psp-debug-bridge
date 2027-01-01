@@ -2,6 +2,13 @@
 
 Full release notes are on the [Releases](../../releases) page. Updating: copy `SEPLUGINS/pspdb/` over the old one (keep your own `pspdb.ini`) and reboot the PSP; take `pc/` from the same release.
 
+## 2.18.0
+Brightness and a real screen-off. Update both the plugin and `pc/`; an older plugin or tool simply reports the two new commands as unavailable.
+- `pspdb bright LEVEL` sets the LCD brightness over the link — no more reaching for the physical button. A level `0`..`3` matches the PSP's own brightness button (mapped to `{24, 40, 72, 100}`, exactly as the `impose` module does; level 3 is normally only reachable on AC power), or `NN%` (e.g. `50%`) sets a raw 0..100 value for fine control.
+- `brightness=` in `pspdb.ini` applies a brightness once when the plugin starts (a level `0`..`3`, or `NN%`); empty or `-1` leaves it as the system sets it. A physical button press or `pspdb bright` overrides it.
+- `pspdb panel off` powers the LCD panel itself off — the matrix, not just the backlight that `pspdb screen off` drops — so a still image cannot burn in. The system keeps running and answering over Wi-Fi/USB; `pspdb panel on` brings it back. How: `sceDisplayDisable()` clears the display-enable flag and the driver drops the panel's power line (GPIO), and the backlight is taken to 0 for a fully dark, power-saving state.
+- Both use the display driver's old NIDs (ARK maps them to 6.60), the same path as `pspdb screen`.
+
 ## 2.17.0
 The running program's own output. Update both the plugin and `pc/`; with an older plugin or tool, nothing else changes.
 - `pspdb output` prints the game's or homebrew's own `stdout`/`stderr` (its `printf`), captured from the moment the program starts — not the plugin's log (`pspdb log`), the program's own writing. `pspdb output -f` follows it live until Ctrl-C. Over Wi-Fi and over USB alike.

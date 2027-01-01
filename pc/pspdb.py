@@ -36,6 +36,10 @@ Core, like adb:
                                 Ctrl+C; half size frames unless full. No sound
   pspdb fps [S]                 frame rate on the PSP, measured over S seconds (default 1, max 10)
   pspdb screen on|off           backlight on/off, links stay up (instead of sleep: no wake-on-LAN on PSP)
+  pspdb bright LEVEL            LCD brightness: a level 0..3 as the PSP's own button (0 dim, 3 bright,
+                                AC only), or NN% for a raw value (e.g. 50%); see brightness= in pspdb.ini
+  pspdb panel off|on            power the LCD panel itself off/on (matrix, not just the backlight: nothing
+                                can burn in), links stay up; the system keeps running and answering
   pspdb usb storage             XMB only: the Memory Stick becomes a USB drive on the PC
                                 (the debug link is off meanwhile; file commands are refused)
   pspdb usb back                back to the debug link (goes over Wi-Fi; unplugging the cable works too)
@@ -152,6 +156,9 @@ CMD_DELTA = 28
 CMD_AUTH = 48
 CMD_MODLOG = 49
 CMD_OUTPUT = 50
+CMD_BRIGHT = 51
+CMD_PANEL = 52
+BRIGHT_LEVEL, BRIGHT_RAW = 0, 1          # rc_protocol.h: how `bright` reads its value
 OUTPUT_OFF = -24
 AUTH_HELLO, AUTH_PROOF, AUTH_NONE = 0, 1, 1
 MACRO_STATUS, MACRO_RECORD, MACRO_STOP, MACRO_PLAY, MACRO_READ, MACRO_LOAD = 0, 1, 2, 3, 4, 5
@@ -171,7 +178,7 @@ USB_ERRORS = {-1: "bad mode", -2: "storage mode works in the XMB only (quit the 
               -5: "the XMB's USB Connection or the Camera app has the port: leave it on the PSP first",
               -6: "PSPLink has the USB port (pspdb uses its connection)"}
 ERR_BUSY, ERR_STORAGE, ERR_PROTECTED, ERR_AUTH = -20, -21, -22, -23
-PC_VERSION = "2.17.0"     # the plugin version this tool was released with (tools/package.sh checks it)
+PC_VERSION = "2.18.0"     # the plugin version this tool was released with (tools/package.sh checks it)
 USB_VID, USB_PID = 0x054C, 0x01CE
 USB_EP_IN, USB_EP_OUT, USB_PACKET = 0x81, 0x02, 64
 USB_REQ_RESET, USB_RESET_ACK = 1, -30
@@ -2597,6 +2604,37 @@ def command(p: "Psp", cmd: str, args: list[str], ms: int) -> int:
         st, _ = p.request(CMD_SCREEN, 1 if args[0] == "on" else 0)
         if st < 0:
             raise PspError("screen control not available on this firmware")
+        print("ok")
+    elif cmd == "bright":
+        if len(args) != 1:
+            raise PspError("usage: pspdb bright LEVEL  (a level 0..3, or a percentage like 50%)")
+        a = args[0]
+        if a.endswith("%"):
+            try:
+                value = int(a[:-1])
+            except ValueError:
+                raise PspError("usage: pspdb bright LEVEL  (a level 0..3, or a percentage like 50%)")
+            if not 0 <= value <= 100:
+                raise PspError("a brightness percentage is 0..100")
+            raw = BRIGHT_RAW
+        else:
+            try:
+                value = int(a)
+            except ValueError:
+                raise PspError("usage: pspdb bright LEVEL  (a level 0..3, or a percentage like 50%)")
+            if not 0 <= value <= 3:
+                raise PspError("a brightness level is 0..3 (or give a percentage like 50%)")
+            raw = BRIGHT_LEVEL
+        st, _ = p.request(CMD_BRIGHT, value, raw)
+        if st < 0:
+            raise PspError("brightness control needs plugin 2.18 or newer")
+        print(f"ok (brightness {st})")
+    elif cmd == "panel":
+        if len(args) != 1 or args[0] not in ("on", "off"):
+            raise PspError("usage: pspdb panel on|off")
+        st, _ = p.request(CMD_PANEL, 1 if args[0] == "on" else 0)
+        if st < 0:
+            raise PspError("panel control needs plugin 2.18 or newer")
         print("ok")
     elif cmd == "wait":
         wait_cmd(p, float(args[0]) if args else 120)

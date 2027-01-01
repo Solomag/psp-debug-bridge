@@ -79,6 +79,7 @@ Speeds on a PSP-3000 (Windows 10, USB 2.0): `get` about 6–7 MB/s; `put` about 
 | `crash_log` | 1: write `crash.log` on a crash (not when another debugger such as PSPLink set its handler first); 2: even then; 0: off |
 | `watchdog` | 1: a hung PSP switches itself off and on again (see [How it works → Unattended PSP](how-it-works.md#how-pspdb-works)); 0: off |
 | `stay_awake` | 1: no automatic sleep; 0: off |
+| `brightness` | LCD brightness set once when the plugin starts: a level `0`..`3` as the PSP's own brightness button (`0` dimmest, `3` brightest and AC-only), or `NN%` for a raw value (e.g. `50%`). Empty or `-1`: leave it as the system sets it. A physical button press or `pspdb bright` overrides it |
 | `priority`, `net_priority` | thread priorities |
 
 The PC tool always uses TCP 5560 and UDP 5561, so leave `port` at 5560.

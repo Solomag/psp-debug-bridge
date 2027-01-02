@@ -1009,14 +1009,19 @@ static int g_ps_saved = -1;   /* 1 = we turned PS off and must restore it; -1 = 
 
 static void wifi_ps_off(void)
 {
-    int cur = -1;
+    int cur = -1, r;
     if (!cfg.wifi_fast || g_ps_saved >= 0) return;
     if (!g_ps_set) g_ps_set = (void *)rcNetFn(0);
     if (!g_ps_get) g_ps_get = (void *)rcNetFn(1);
+    log_msg("wifi_fast: fast=%d set=%x get=%x", cfg.wifi_fast,
+            (unsigned)g_ps_set, (unsigned)g_ps_get);
     if (!g_ps_set || !g_ps_get) return;
-    if (g_ps_get("wlan", &cur) >= 0 && cur == 1 && g_ps_set("wlan", 0) >= 0) {
-        g_ps_saved = 1;
-        log_msg("wifi_fast: WLAN power-save off while serving");
+    r = g_ps_get("wlan", &cur);
+    log_msg("wifi_fast: GetPowerSave ret=%d cur=%d", r, cur);
+    if (r >= 0 && cur == 1) {
+        r = g_ps_set("wlan", 0);
+        log_msg("wifi_fast: SetPowerSave(0) ret=%d", r);
+        if (r >= 0) g_ps_saved = 1;
     }
 }
 

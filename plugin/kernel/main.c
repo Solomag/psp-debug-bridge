@@ -874,12 +874,22 @@ static int power_call(u32 nid)
  */
 unsigned int rcNetFn(int which)
 {
+    /* The Config80211 exports live in pspnet.prx (module sceNet_Library). Its
+     * library name is not certain across firmwares, so try the likely ones. */
+    static const char *libs[] = { "sceNet_lib", "sceNet", "sceNetConfig" };
     u32 nid = which == 0 ? 0x891723D5u     /* sceNetConfig80211SetPowerSave */
             : which == 1 ? 0x0DFF67F9u     /* sceNetConfig80211GetPowerSave */
             : 0u;
+    int i;
+    unsigned int a;
     if (!nid)
         return 0;
-    return (unsigned int)sctrlHENFindFunction("sceNet_Library", "sceNet_lib", nid);
+    for (i = 0; i < (int)(sizeof(libs) / sizeof(libs[0])); i++) {
+        a = (unsigned int)sctrlHENFindFunction("sceNet_Library", (char *)libs[i], nid);
+        if (a)
+            return a;
+    }
+    return 0;
 }
 
 /*

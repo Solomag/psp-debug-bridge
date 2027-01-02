@@ -1384,11 +1384,13 @@ static int battery_thread(SceSize args, void *argp)
     const char *mode = api >= 0x200 ? "xmb" : is_homebrew() ? "homebrew" : "game";
     strcpy(path, g_dir); strcat(path, "battery.csv");
     strcpy(old, g_dir);  strcat(old, "battery.old.csv");
+    static const char h[] = "time,percent,minutes_left,mV,temp_C,charging,ac,mode,remain_mah\r\n";
     for (;;) {
         int n = k_clock(line, sizeof(line));
-        n += format(line + n, sizeof(line) - n, ",%d,%d,%d,%d,%d,%d,%s\r\n",
+        n += format(line + n, sizeof(line) - n, ",%d,%d,%d,%d,%d,%d,%s,%d\r\n",
                     power_call(0x2085D15D), power_call(0x8EFB3FA2), power_call(0x483CE86B),
-                    power_call(0x28E12023), power_call(0x1E490401), power_call(0x87440F5E), mode);
+                    power_call(0x28E12023), power_call(0x1E490401), power_call(0x87440F5E), mode,
+                    power_call(0x94F5A53F));    /* remaining mAh, as the pack reports it */
 
         if (ms_taken()) {               /* the Memory Stick is the PC's now */
             sceKernelDelayThread(cfg.battery_log * 1000 * 1000);
@@ -1397,9 +1399,13 @@ static int battery_thread(SceSize args, void *argp)
         SceUID fd = sceIoOpen(path, PSP_O_RDONLY, 0);
         int fresh = fd < 0;
         if (!fresh) {
+            char head[sizeof(h) - 1];
+            /* a log with other columns (an older plugin's) is put aside, not mixed */
+            int other = sceIoRead(fd, head, sizeof(head)) != sizeof(head) ||
+                        memcmp(head, h, sizeof(head));
             SceOff sz = sceIoLseek(fd, 0, PSP_SEEK_END);
             sceIoClose(fd);
-            if (sz > 256 * 1024) {
+            if (other || sz > 256 * 1024) {
                 sceIoRemove(old);
                 sceIoRename(path, old);
                 fresh = 1;
@@ -1407,10 +1413,8 @@ static int battery_thread(SceSize args, void *argp)
         }
         fd = sceIoOpen(path, PSP_O_WRONLY | PSP_O_CREAT | PSP_O_APPEND, 0777);
         if (fd >= 0) {
-            if (fresh) {
-                const char *h = "time,percent,minutes_left,mV,temp_C,charging,ac,mode\r\n";
-                sceIoWrite(fd, h, strlen(h));
-            }
+            if (fresh)
+                sceIoWrite(fd, h, sizeof(h) - 1);
             sceIoWrite(fd, line, n);
             sceIoClose(fd);
         }

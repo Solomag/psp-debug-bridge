@@ -2,6 +2,11 @@
 
 Full release notes are on the [Releases](../../releases) page. Updating: copy `SEPLUGINS/pspdb/` over the old one (keep your own `pspdb.ini`) and reboot the PSP; take `pc/` from the same release.
 
+## 2.19.0
+The battery log records the remaining capacity. Update the plugin and `pc/`.
+- `battery.csv` has a new last column, `remain_mah`: the remaining mAh as the battery's controller reports it. `pspdb battery` shows it.
+- A `battery.csv` with the old columns becomes `battery.old.csv` on the first start (an earlier `battery.old.csv` is replaced; copy it off first if you want it).
+
 ## 2.18.0
 Brightness and a real screen-off. Update both the plugin and `pc/`; an older plugin or tool simply reports the two new commands as unavailable.
 - `pspdb bright LEVEL` sets the LCD brightness over the link — no more reaching for the physical button. A level `0`..`3` matches the PSP's own brightness button (mapped to `{24, 40, 72, 100}`, exactly as the `impose` module does; level 3 is normally only reachable on AC power), or `NN%` (e.g. `50%`) sets a raw 0..100 value for fine control.

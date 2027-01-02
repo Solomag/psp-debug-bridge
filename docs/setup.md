@@ -75,7 +75,7 @@ Speeds on a PSP-3000 (Windows 10, USB 2.0): `get` about 6–7 MB/s; `put` about 
 | `homebrew`, `homebrew_delay`, `homebrew_reserve_kb`, `exclude` | network in homebrew |
 | `allow`, `password` | who may use the Wi-Fi link: the only addresses let in (up to 8 `allow=` lines, `192.168.0.10` or `192.168.0.0/24`), and a word every client must know (`pspdb password WORD` on the PC). Neither set: anybody on the network. Not encryption, see [SECURITY.md](../SECURITY.md) |
 | `output_log`, `output_kb` | capture the running program's own stdout/stderr (`pspdb output`); on, 8 KB ring by default (see [For developers → Program output](developer.md#program-output)) |
-| `battery_log` | seconds between lines of `battery.csv`; 0 turns the log off |
+| `battery_log` | seconds between lines of `battery.csv` (percent, voltage, remaining mAh and more); 0 turns the log off |
 | `crash_log` | 1: write `crash.log` on a crash (not when another debugger such as PSPLink set its handler first); 2: even then; 0: off |
 | `watchdog` | 1: a hung PSP switches itself off and on again (see [How it works → Unattended PSP](how-it-works.md#how-pspdb-works)); 0: off |
 | `stay_awake` | 1: no automatic sleep; 0: off |

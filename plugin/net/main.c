@@ -1004,25 +1004,24 @@ static int auth_cmd(const rc_req *q, unsigned char nonce[RC_AUTH_NONCE], int *as
  * context. Restored on disconnect, so it is off only during an active session.
  */
 static int (*g_ps_set)(const char *, int);   /* sceNetConfig80211SetPowerSave */
-static int (*g_ps_get)(const char *, int *); /* sceNetConfig80211GetPowerSave */
-static int g_ps_saved = -1;   /* 1 = we turned PS off and must restore it; -1 = untouched */
+static int g_ps_saved = -1;   /* the system PS setting to restore (0/1); -1 = untouched */
 
 static void wifi_ps_off(void)
 {
-    int cur = -1, r;
+    int want = 1, r;
     if (!cfg.wifi_fast || g_ps_saved >= 0) return;
     if (!g_ps_set) g_ps_set = (void *)rcNetFn(0);
-    if (!g_ps_get) g_ps_get = (void *)rcNetFn(1);
-    log_msg("wifi_fast: fast=%d set=%x get=%x", cfg.wifi_fast,
-            (unsigned)g_ps_set, (unsigned)g_ps_get);
-    if (!g_ps_set || !g_ps_get) return;
-    r = g_ps_get("wlan", &cur);
-    log_msg("wifi_fast: GetPowerSave ret=%d cur=%d", r, cur);
-    if (r >= 0 && cur == 1) {
-        r = g_ps_set("wlan", 0);
-        log_msg("wifi_fast: SetPowerSave(0) ret=%d", r);
-        if (r >= 0) g_ps_saved = 1;
-    }
+    if (!g_ps_set) return;
+    /* The chip joins with power-save from the system setting; GetPowerSave only
+     * reports the session override (0 by default), so we cannot read the live
+     * state. Force a transition to off (1 then 0, in case an unchanged value is
+     * a no-op) and restore to the user's system setting on disconnect. */
+    if (sceUtilityGetSystemParamInt(PSP_SYSTEMPARAM_ID_INT_WLAN_POWERSAVE, &want) < 0)
+        want = 1;
+    g_ps_set("wlan", 1);
+    r = g_ps_set("wlan", 0);
+    log_msg("wifi_fast: PS off (sysparam=%d, set=%x ret=%d)", want, (unsigned)g_ps_set, r);
+    if (r >= 0) g_ps_saved = want;
 }
 
 static void wifi_ps_restore(void)

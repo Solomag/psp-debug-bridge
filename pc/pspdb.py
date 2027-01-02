@@ -64,6 +64,9 @@ For developers (details: docs/developer.md):
   pspdb profile [SECONDS]       where the running program spends its time (default 5 s): the hottest functions,
                                 and a file for speedscope.app. --elf app.elf names functions and lines
                                 (else module + offset); --rate HZ (1000), --thread NAME, --out FILE, --json
+  pspdb bench [N] [MIB] [GAP]   measure the link: latency of N round trips (default 30; GAP ms idle
+                                between them, default 60) and up/down throughput of a MIB-sized
+                                transfer (default 1; 0 skips a part). Use --wifi for the Wi-Fi baseline
   pspdb ps [m|t] [TEXT]         loaded modules (m) and threads (t); TEXT filters by name
   pspdb modlog [TEXT]           the modules started since pspdb was, in order, with the time of each and
                                 the ones unloaded since (the last 96); modlog save FILE.json: the same as JSON
@@ -178,7 +181,7 @@ USB_ERRORS = {-1: "bad mode", -2: "storage mode works in the XMB only (quit the 
               -5: "the XMB's USB Connection or the Camera app has the port: leave it on the PSP first",
               -6: "PSPLink has the USB port (pspdb uses its connection)"}
 ERR_BUSY, ERR_STORAGE, ERR_PROTECTED, ERR_AUTH = -20, -21, -22, -23
-PC_VERSION = "2.19.0"     # the plugin version this tool was released with (tools/package.sh checks it)
+PC_VERSION = "2.20.0"     # the plugin version this tool was released with (tools/package.sh checks it)
 USB_VID, USB_PID = 0x054C, 0x01CE
 USB_EP_IN, USB_EP_OUT, USB_PACKET = 0x81, 0x02, 64
 USB_REQ_RESET, USB_RESET_ACK = 1, -30
@@ -2312,6 +2315,82 @@ def poke_cmd(p: "Psp", cmd: str, args: list[str]) -> None:
     print("ok")
 
 
+def bench_cmd(p: "Psp", args: list[str]) -> None:
+    """Latency and throughput of the active link, for a baseline and before/after a change.
+
+    bench [N] [MIB] [GAP_MS]
+      N       round trips to time for latency (default 30; 0 skips)
+      MIB     payload size for the up/down throughput test (default 1; 0 skips)
+      GAP_MS  idle gap between latency pings (default 60). A gap lets the radio settle
+              between requests, so the number matches real input lag rather than a warm pipe;
+              GAP 0 measures back-to-back round trips.
+    """
+    import statistics
+    pings, size_mib, gap_ms = 30, 1.0, 60.0
+    try:
+        if len(args) >= 1:
+            pings = int(args[0])
+        if len(args) >= 2:
+            size_mib = float(args[1])
+        if len(args) >= 3:
+            gap_ms = float(args[2])
+        if len(args) > 3:
+            raise ValueError
+    except ValueError:
+        raise PspError("usage: pspdb bench [N] [MIB] [GAP_MS]")
+    if pings < 0 or size_mib < 0 or gap_ms < 0:
+        raise PspError("usage: pspdb bench [N] [MIB] [GAP_MS]")
+
+    text = p.ping1()            # connect, and warn on a plugin/tool version mismatch, before timing
+    print(text.strip())
+
+    if pings:
+        rtt: list[float] = []
+        loss = 0
+        for i in range(pings):
+            if i and gap_ms:
+                time.sleep(gap_ms / 1000.0)
+            t = time.perf_counter()
+            try:
+                p.request(CMD_PING)
+            except (PspError, OSError):
+                loss += 1
+                continue
+            rtt.append((time.perf_counter() - t) * 1000.0)
+        if rtt:
+            rtt.sort()
+            pct = lambda q: rtt[min(len(rtt) - 1, int(q * len(rtt)))]
+            jitter = f"  jitter {statistics.pstdev(rtt):.1f}" if len(rtt) > 1 else ""
+            print(f"latency ({len(rtt)}/{pings} ok, {loss} lost, {gap_ms:.0f} ms gap):")
+            print(f"  min {rtt[0]:.1f}  median {statistics.median(rtt):.1f}  "
+                  f"p90 {pct(0.90):.1f}  p95 {pct(0.95):.1f}  max {rtt[-1]:.1f} ms{jitter}")
+        else:
+            print(f"latency: all {pings} pings lost")
+
+    if size_mib:
+        size = int(size_mib * 1024 * 1024)
+        data = os.urandom(size)
+        path = f"{p.root()}/PSP/pspdb-bench.tmp"
+        got = b""
+        try:
+            t = time.perf_counter()
+            p.put_file(data, path, verify=False)
+            up = time.perf_counter() - t
+            t = time.perf_counter()
+            got = p.get_file(path)
+            down = time.perf_counter() - t
+        finally:
+            try:
+                p.delete(path)
+            except (PspError, OSError):
+                pass
+        mb = size / 1e6
+        print(f"throughput ({mb:.1f} MB):")
+        print(f"  up   (PC->PSP) {mb / up:5.2f} MB/s  ({up:.1f} s)")
+        print(f"  down (PSP->PC) {mb / down:5.2f} MB/s  ({down:.1f} s)"
+              + ("" if got == data else "   [DATA MISMATCH — transfer is corrupt]"))
+
+
 def replace_file(path: Path, data: bytes) -> None:
     """write a whole file, or leave the old one as it was"""
     tmp = path.with_name(path.name + ".tmp")
@@ -2864,6 +2943,8 @@ def command(p: "Psp", cmd: str, args: list[str], ms: int) -> int:
         fps, flips, vblanks, real = p.fps(sec)
         print(f"{fps:.1f} fps ({flips} frame changes in {vblanks} vblanks, {real:.2f} s)"
               + ("; 0 = still screen, or drawn in place without flipping buffers" if flips == 0 else ""))
+    elif cmd == "bench":
+        bench_cmd(p, args)
     elif cmd == "usb":
         if len(args) != 1 or args[0] not in ("storage", "back"):
             raise PspError("usage: pspdb usb storage|back")

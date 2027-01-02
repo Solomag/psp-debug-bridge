@@ -27,6 +27,7 @@ int rcLoad(const char *path, int op);
 int rcFps(int ms, int *out);
 int rcHookNet(int which, void *hook, unsigned int *tramp);
 int rcNetMod(int which);       /* modid of inet (0) or sceNet (1), 0 if not loaded */
+unsigned int rcNetFn(int which);   /* user address of a sceNet_lib fn for the net module to call: 0 = sceNetConfig80211SetPowerSave, 1 = GetPowerSave; 0 if the net stack is down / not found */
 int rcNetLoad(void);
 int rcNetUnload(void);       /* XMB: unload the network modules we loaded */
 int rcXmbNet(void *const *hooks, unsigned int *tramps);   /* XMB: see kernel main.c */

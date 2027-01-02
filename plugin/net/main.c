@@ -57,10 +57,11 @@ static struct {
     int priority;
     int net_priority;
     int pool_kb;
+    int wifi_fast;     /* 1 = drop WLAN power-save while a client is served (lower input lag) */
     rc_ssids ssids;    /* try the profiles with these SSIDs (or profile names) */
     rc_allow allow;    /* the addresses that may connect; none named: any */
     char password[RC_PASSWORD_MAX + 1];    /* "" = none asked */
-} cfg = { 0, RC_TCP_PORT, 0x30, 0x30, 128, { 0 }, { { 0 }, { 0 }, 0, 0, 0 }, "" };
+} cfg = { 0, RC_TCP_PORT, 0x30, 0x30, 128, 0, { 0 }, { { 0 }, { 0 }, 0, 0, 0 }, "" };
 
 /* ------------------------------------------------------------------ */
 
@@ -121,6 +122,7 @@ static void read_config(void)
             else if (!strcmp(line, "priority") && v > 0) cfg.priority = v;
             else if (!strcmp(line, "net_priority") && v > 0) cfg.net_priority = v;
             else if (!strcmp(line, "pool_kb") && v >= 64) cfg.pool_kb = v;
+            else if (!strcmp(line, "wifi_fast")) cfg.wifi_fast = v;
         }
         line = next;
     }
@@ -993,6 +995,42 @@ static int auth_cmd(const rc_req *q, unsigned char nonce[RC_AUTH_NONCE], int *as
     return -1;
 }
 
+/*
+ * WLAN power-save (wifi_fast): while a client is served, drop infrastructure
+ * power-save so input does not wait on the beacon. Baseline by `pspdb bench`:
+ * with PS on, ping p90 ~540 ms (max ~3 s) at realistic input gaps; with it off,
+ * p90 ~13 ms. The setter/getter are sceNet_lib exports with no SDK stub; the
+ * kernel hands us their user addresses (rcNetFn) and we call them here, in user
+ * context. Restored on disconnect, so it is off only during an active session.
+ */
+static int (*g_ps_set)(const char *, int);   /* sceNetConfig80211SetPowerSave */
+static int g_ps_saved = -1;   /* the system PS setting to restore (0/1); -1 = untouched */
+
+static void wifi_ps_off(void)
+{
+    int want = 1, r;
+    if (!cfg.wifi_fast || g_ps_saved >= 0) return;
+    if (!g_ps_set) g_ps_set = (void *)rcNetFn(0);
+    if (!g_ps_set) return;
+    /* The chip joins with power-save from the system setting; GetPowerSave only
+     * reports the session override (0 by default), so we cannot read the live
+     * state. Force a transition to off (1 then 0, in case an unchanged value is
+     * a no-op) and restore to the user's system setting on disconnect. */
+    if (sceUtilityGetSystemParamInt(PSP_SYSTEMPARAM_ID_INT_WLAN_POWERSAVE, &want) < 0)
+        want = 1;
+    g_ps_set("wlan", 1);
+    r = g_ps_set("wlan", 0);
+    log_msg("wifi_fast: PS off (sysparam=%d, set=%x ret=%d)", want, (unsigned)g_ps_set, r);
+    if (r >= 0) g_ps_saved = want;
+}
+
+static void wifi_ps_restore(void)
+{
+    if (g_ps_saved < 0 || !g_ps_set) return;
+    g_ps_set("wlan", g_ps_saved);
+    g_ps_saved = -1;
+}
+
 static void serve_client(int c, unsigned int from)
 {
     rc_req q;
@@ -1000,6 +1038,7 @@ static void serve_client(int c, unsigned int from)
     int authed = !cfg.password[0], asked = 0;
     unsigned int born = sceKernelGetSystemTimeLow();
     g_client = c;
+    wifi_ps_off();
     for (;;) {
         /*
          * One client at a time: somebody who does not log in must not keep the others out. They
@@ -1037,6 +1076,7 @@ static void serve_client(int c, unsigned int from)
         int r = cmd_dispatch(&q);
         if (r < 0) break;
     }
+    wifi_ps_restore();
     rcInput(0, 0, 0);
 }
 

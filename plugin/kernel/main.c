@@ -1384,13 +1384,14 @@ static int battery_thread(SceSize args, void *argp)
     const char *mode = api >= 0x200 ? "xmb" : is_homebrew() ? "homebrew" : "game";
     strcpy(path, g_dir); strcat(path, "battery.csv");
     strcpy(old, g_dir);  strcat(old, "battery.old.csv");
-    static const char h[] = "time,percent,minutes_left,mV,temp_C,charging,ac,mode,remain_mah\r\n";
+    static const char h[] = "time,percent,minutes_left,mV,temp_C,charging,ac,mode,remain_mah,current_ma\r\n";
     for (;;) {
         int n = k_clock(line, sizeof(line));
-        n += format(line + n, sizeof(line) - n, ",%d,%d,%d,%d,%d,%d,%s,%d\r\n",
+        n += format(line + n, sizeof(line) - n, ",%d,%d,%d,%d,%d,%d,%s,%d,%d\r\n",
                     power_call(0x2085D15D), power_call(0x8EFB3FA2), power_call(0x483CE86B),
                     power_call(0x28E12023), power_call(0x1E490401), power_call(0x87440F5E), mode,
-                    power_call(0x94F5A53F));    /* remaining mAh, as the pack reports it */
+                    power_call(0x94F5A53F),     /* remaining mAh, as the pack reports it */
+                    power_call(0x862AE1A6));    /* battery current mA (scePowerGetBatteryElec): + charging, - draw */
 
         if (ms_taken()) {               /* the Memory Stick is the PC's now */
             sceKernelDelayThread(cfg.battery_log * 1000 * 1000);

@@ -2,6 +2,11 @@
 
 Full release notes are on the [Releases](../../releases) page. Updating: copy `SEPLUGINS/pspdb/` over the old one (keep your own `pspdb.ini`) and reboot the PSP; take `pc/` from the same release.
 
+## 2.20.0
+The battery log records the current. Update the plugin and `pc/`.
+- `battery.csv` has a new last column, `current_ma`: the battery current in mA as the controller reports it (`scePowerGetBatteryElec`) — positive while charging, negative while the PSP draws from the battery. A replacement pack without a real coulomb counter may report a flat or voltage-derived value; a genuine pack tracks the real current. `pspdb battery` shows it.
+- A `battery.csv` with the old columns becomes `battery.old.csv` on the first start (an earlier `battery.old.csv` is replaced; copy it off first if you want it).
+
 ## 2.19.0
 The battery log records the remaining capacity. Update the plugin and `pc/`.
 - `battery.csv` has a new last column, `remain_mah`: the remaining mAh as the battery's controller reports it. `pspdb battery` shows it.

@@ -178,7 +178,7 @@ USB_ERRORS = {-1: "bad mode", -2: "storage mode works in the XMB only (quit the 
               -5: "the XMB's USB Connection or the Camera app has the port: leave it on the PSP first",
               -6: "PSPLink has the USB port (pspdb uses its connection)"}
 ERR_BUSY, ERR_STORAGE, ERR_PROTECTED, ERR_AUTH = -20, -21, -22, -23
-PC_VERSION = "2.19.0"     # the plugin version this tool was released with (tools/package.sh checks it)
+PC_VERSION = "2.20.0"     # the plugin version this tool was released with (tools/package.sh checks it)
 USB_VID, USB_PID = 0x054C, 0x01CE
 USB_EP_IN, USB_EP_OUT, USB_PACKET = 0x81, 0x02, 64
 USB_REQ_RESET, USB_RESET_ACK = 1, -30
@@ -2083,15 +2083,17 @@ def battery_report(text: str, last: int) -> list[str]:
         try:
             t = dt.datetime.strptime(f[0], "%Y-%m-%d %H:%M:%S")
             mah = int(f[8]) if len(f) > 8 else None     # logs before 2.19 have no mAh
-            rows.append((t, int(f[1]), int(f[2]), int(f[3]), int(f[4]), int(f[5]), int(f[6]), f[7], mah))
+            cur = int(f[9]) if len(f) > 9 else None      # logs before 2.20 have no current
+            rows.append((t, int(f[1]), int(f[2]), int(f[3]), int(f[4]), int(f[5]), int(f[6]), f[7], mah, cur))
         except ValueError:
             continue
     if not rows:
         return ["battery log is empty"]
-    out = ["time                 %    left   mV    C  chg ac  mode       mAh"]
+    out = ["time                 %    left   mV    C  chg ac  mode       mAh   curmA"]
     for r in rows[-last:]:
         out.append(f"{r[0]:%Y-%m-%d %H:%M}  {r[1]:3d}  {r[2]:5d}  {r[3]:4d}  {r[4]:3d}  {r[5]:2d}  {r[6]:2d}  {r[7]:<8}  "
-                   + ("    -" if r[8] is None else f"{r[8]:5d}"))
+                   + ("    -" if r[8] is None else f"{r[8]:5d}")
+                   + ("     -" if r[9] is None else f"{r[9]:6d}"))
     # latest stretch on battery: back to the last line with AC, the start, or a
     # gap of more than 5 min (sleep / off would make the rate look far too low)
     i = len(rows) - 1

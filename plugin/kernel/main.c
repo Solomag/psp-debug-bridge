@@ -864,6 +864,25 @@ static int power_call(u32 nid)
 }
 
 /*
+ * Resolve a sceNet_lib function (module sceNet_Library) by its Sony NID, for the
+ * Wi-Fi module to call in its own user context. 0 if the net stack is not up or
+ * the export is not found (the caller then leaves WLAN power-save alone).
+ *   which 0: sceNetConfig80211SetPowerSave(const char *ifname, int on)
+ *   which 1: sceNetConfig80211GetPowerSave(const char *ifname, int *out)
+ * Used only for wifi_fast=1, to drop infrastructure power-save while a client is
+ * served: with it on, input waits on the beacon (p90 ~0.5 s, up to ~3 s).
+ */
+unsigned int rcNetFn(int which)
+{
+    u32 nid = which == 0 ? 0x891723D5u     /* sceNetConfig80211SetPowerSave */
+            : which == 1 ? 0x0DFF67F9u     /* sceNetConfig80211GetPowerSave */
+            : 0u;
+    if (!nid)
+        return 0;
+    return (unsigned int)sctrlHENFindFunction("sceNet_Library", "sceNet_lib", nid);
+}
+
+/*
  * Reboot / launch run in a kernel thread after a short pause, so the
  * network module has time to send its reply first.
  */

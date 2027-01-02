@@ -1112,10 +1112,21 @@ static void answer_discovery(int u)
     struct sockaddr_in from;
     socklen_t fl = sizeof(from);
     int n = (int)sceNetInetRecvfrom(u, buf, sizeof(buf) - 1, 0, (struct sockaddr *)&from, &fl);
-    if (n >= 6 && !memcmp(buf, "RCFIND", 6) && rc_allowed(&cfg.allow, ntohl(from.sin_addr.s_addr))) {
+    if (n < 6 || !rc_allowed(&cfg.allow, ntohl(from.sin_addr.s_addr)))
+        return;
+    if (!memcmp(buf, "RCFIND", 6)) {
         char t[240];
         int k = cmd_status_text(t, sizeof(t));
         sceNetInetSendto(u, t, k, 0, (struct sockaddr *)&from, fl);
+    } else if (!memcmp(buf, "RCPING", 6)) {
+        /*
+         * UDP latency probe: echo the datagram straight back, unframed and
+         * without touching the TCP client path. Lets the PC measure round
+         * trips over UDP (no retransmit, no head-of-line blocking) against the
+         * TCP ping on the same link, to tell occasional packet loss (UDP drops
+         * one, TCP stalls a full RTO) from the radio genuinely stalling.
+         */
+        sceNetInetSendto(u, buf, n, 0, (struct sockaddr *)&from, fl);
     }
 }
 
